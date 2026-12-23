@@ -1,0 +1,556 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+
+let current = { index: 0, state: [] };
+const effects = [];
+const calls = [];
+const rightTabs = [];
+// 每个用例自己决定 IMA 工具是否就绪；默认模拟「已经有一条可用连接」。
+let statusPayload = { state: 'tools-visible', ready: 'ima' };
+// 会话标题投影（SessionProjectionMap.title）：默认 null，面板退回短 id。
+let sessionTitle = null;
+let mountedThread = 'thread-abc';
+let mountedListener = null;
+// 连接器行：默认没有 IMA 连接；用例里塞一条自己的连接来验证「已配置」摘要。
+let connectorServers = [];
+// 引导数据：默认模拟浏览器桥已连上（自动模式）；手动模式的用例把 bridge 改成未连接。
+let bootstrapPayload = {
+  ok: true,
+  serverPath: '/tmp/server.mjs',
+  clientId: 'client-123',
+  bridge: { ok: true, extensionConnected: true },
+  manual: { snippet: 'console-snippet', loginUrl: 'https://ima.qq.com/' },
+};
+// 保存连接时真正写进连接器行的草稿。
+const saves = [];
+
+const json = value => ({ ok: true, status: 200, text: async () => JSON.stringify(value) });
+
+async function loadPlugin() {
+  const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
+  let factory;
+  const views = {};
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useSyncExternalStore() {},
+    useState(initial) {
+      // 异步 setState 回来时 current 可能已经指向别的组件，所以把 store 捕获住。
+      const store = current;
+      const slot = store.index++;
+      if (!(slot in store.state)) store.state[slot] = initial;
+      return [store.state[slot], value => { store.state[slot] = typeof value === 'function' ? value(store.state[slot]) : value; }];
+    },
+    useEffect(fn, deps) {
+      // 依赖没变就不重跑，否则「读取已选知识库」的 effect 会把刚点选的待选项清掉。
+      const store = current;
+      const slot = store.effectIndex++;
+      if (!store.effectKeys) store.effectKeys = {};
+      const key = deps === undefined ? null : JSON.stringify(deps);
+      if (deps !== undefined && store.effectKeys[slot] === key) return;
+      store.effectKeys[slot] = key;
+      effects.push(fn);
+    },
+    Component: class { constructor(props) { this.props = props; this.state = {}; } },
+  };
+  const fetchMock = async (url, options) => {
+    const path = String(url);
+    calls.push({ path, options });
+    if (path.includes('/knowledge-bases')) {
+      return json({ ok: true, items: [
+        { id: 'kb-own', askId: 'kb-own', title: 'Lin的知识库', kind: 'own', docs: 12, updated: '今天', creator: 'Lin' },
+        { id: 'kb-sub', askId: 'kb-sub', title: '深证信（巨潮）公告库', kind: 'subscribed', docs: 300, updated: '昨天', creator: '深证信' },
+      ] });
+    }
+    if (path.includes('/selection/set')) {
+      const body = options && options.body ? JSON.parse(options.body) : {};
+      // 面板现在发 selections 数组；服务端回显同样形状，面板据此回填勾选状态。
+      const list = Array.isArray(body.selections) ? body.selections : (body.selection ? [body.selection] : []);
+      return json({ ok: true, selections: list, selection: list[0] || null, threadId: body.threadId || '', source: list.length ? 'thread' : 'none' });
+    }
+    if (path.includes('/selection')) return json({ ok: true, selections: [], selection: null, threadId: 'thread-abc', source: 'none' });
+    if (path.includes('/bootstrap')) return json(bootstrapPayload);
+    if (path.includes('/version')) return json({ ok: true, version: '0.1.0' });
+    if (path.includes('/status')) return json({ ok: true, status: statusPayload });
+    return json({ ok: true });
+  };
+  vm.runInNewContext(source, {
+    window: { __ModuleLoader__: { load(value) { factory = value.factory; } } },
+    fetch: fetchMock,
+  });
+  const plugin = factory(() => React);
+  const dictionaries = {};
+  const locale = {
+    subscribe() {},
+    getSnapshot() {},
+    register(name, dictionary) { dictionaries[name] = dictionary; },
+    bind: name => key => (dictionaries[name] && dictionaries[name].zh && dictionaries[name].zh[key]) || key,
+  };
+  const remote = {
+    connectors: { watchServers() {}, saveServer: async draft => { saves.push(draft); return { ok: true }; } },
+    $stream() {
+      return {
+        async *[Symbol.asyncIterator]() { yield { value: { available: true, revision: 'revision-1', servers: connectorServers }, accept() {} }; },
+        async dispose() {},
+      };
+    },
+  };
+  const sidebarRight = {
+    // 宿主里 sidebarRight.mounted 本身就是一个可订阅的快照，不是方法。
+    mounted: { getSnapshot: () => mountedThread, subscribe: callback => { mountedListener = callback; return () => { mountedListener = null; }; } },
+  };
+  const sessions = {
+    binding(id) {
+      return {
+        sessionId: id,
+        session: { projections: { faceOf: key => ({ getSnapshot: () => (key === 'title' ? sessionTitle : null), subscribe: () => () => {} }) } },
+      };
+    },
+  };
+  const slots = {
+    inject(_key, callback) { callback(); },
+    register(options, view) { views[options.name] = { options, view }; },
+    entries(name) { return Object.entries(views).filter(([key]) => key === name).map(([, value]) => value); },
+  };
+  const ctx = {
+    locale,
+    remote,
+    sidebarRight,
+    sessions,
+    get: name => (name === 'remote' ? remote : name === 'sidebarRight' ? sidebarRight : name === 'sessions' ? sessions : undefined),
+    effect(fn) { fn(); },
+    inject(names, fn) {
+      if (!names.includes('sidebarRightTabs')) return;
+      fn({
+        sidebarRightTabs: { register(options) { rightTabs.push(options); } },
+        effect(inner) { inner(); },
+        slots,
+      });
+    },
+    slots,
+  };
+  plugin.apply(ctx);
+  return { source, views };
+}
+
+// 面板由函数组件拼成，测试里做一层浅展开；每个组件有独立的 hook 状态槽。
+function expand(node, store) {
+  if (Array.isArray(node)) return node.map(item => expand(item, store));
+  if (!node || typeof node !== 'object') return node;
+  if (typeof node.type === 'function' && !(node.type.prototype && node.type.prototype.render)) {
+    if (!store.has(node.type)) store.set(node.type, { index: 0, state: [] });
+    current = store.get(node.type);
+    current.index = 0;
+    current.effectIndex = 0;
+    return expand(node.type(node.props || {}), store);
+  }
+  return { ...node, children: (node.children || []).map(child => expand(child, store)) };
+}
+
+const stores = new Map();
+
+function renderOnce(view, props) {
+  if (!stores.has(view)) stores.set(view, { index: 0, state: [] });
+  current = stores.get(view);
+  current.index = 0;
+  current.effectIndex = 0;
+  return expand(view(props || {}), stores);
+}
+
+// 跑完 effect、等异步结果回来再重渲染，直到稳定。
+async function render(view, props) {
+  let tree = renderOnce(view, props);
+  for (let round = 0; round < 4; round += 1) {
+    const pending = effects.splice(0, effects.length);
+    for (const fn of pending) {
+      try { fn(); } catch { /* 面板里的 effect 失败不该让测试崩 */ }
+    }
+    await new Promise(resolve => setTimeout(resolve, 0));
+    tree = renderOnce(view, props);
+  }
+  return tree;
+}
+
+function descendants(node) {
+  if (Array.isArray(node)) return node.flatMap(descendants);
+  if (!node || typeof node !== 'object') return [];
+  return [node, ...(node.children || []).flatMap(descendants)];
+}
+
+function texts(tree) {
+  return descendants(tree).filter(node => node.type === 'span' || node.type === 'div').map(node => (node.children || []).join(''));
+}
+
+function buttonLabels(tree) {
+  return descendants(tree).filter(node => node.type === 'button').map(node => (node.children || []).join(''));
+}
+
+test('registers the left entry, the main panel and the right sidebar tab', async () => {
+  const { views } = await loadPlugin();
+  assert.deepEqual(Object.keys(views).sort(), ['main', 'sidebar.panellist', 'sidebar.right.pane.tab']);
+  assert.equal(views['sidebar.panellist'].options.id, 'ima-guide');
+  assert.equal(views['main'].options.key, 'ima-guide');
+  assert.equal(views['sidebar.right.pane.tab'].options.key, '@local/ima-dsh-bundle/sidebar');
+  assert.equal(rightTabs.length, 1);
+  assert.equal(rightTabs[0].id, '@local/ima-dsh-bundle/sidebar');
+  assert.ok(Array.isArray(rightTabs[0].guide) && rightTabs[0].guide.length > 0);
+});
+
+test('panel shows the connection card, the knowledge bases and the current conversation', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const { views } = await loadPlugin();
+  const tree = await render(views['main'].view);
+  const labels = texts(tree);
+  assert.ok(labels.includes('连接状态'));
+  assert.ok(labels.includes('连接配置'));
+  assert.ok(labels.includes('知识库'));
+  assert.ok(labels.some(label => label.includes('当前对话：thread-abc')));
+});
+
+test('panel shows the conversation title instead of the raw session id', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  sessionTitle = '评估报告复核';
+  try {
+    const { views } = await loadPlugin();
+    const labels = texts(await render(views['main'].view));
+    assert.ok(labels.some(label => label.includes('当前对话：评估报告复核')));
+    assert.equal(labels.some(label => label.includes('thread-abc')), false, 'the raw id is no longer shown in the panel body');
+  } finally {
+    sessionTitle = null;
+  }
+});
+
+test('the question box is gone and knowledge bases are grouped like IMA', async () => {
+  const { views } = await loadPlugin();
+  const tree = await render(views['main'].view);
+  assert.equal(descendants(tree).filter(node => node.type === 'textarea').length, 0);
+  const labels = texts(tree);
+  assert.ok(labels.includes('自建'));
+  assert.ok(labels.includes('订阅'));
+  assert.ok(labels.includes('Lin的知识库'));
+  assert.ok(labels.includes('深证信（巨潮）公告库'));
+  // 板块之间有横线，板块内的条目挂在一条竖线下面。
+  const dividers = descendants(tree).filter(node => node.props && node.props.style && String(node.props.style.borderTop || '').includes('#e6e6e6'));
+  assert.equal(dividers.length, 1, 'only the non-first group gets a top divider');
+  const guides = descendants(tree).filter(node => node.props && node.props.style && node.props.style.borderLeft && node.props.style.marginLeft === 4);
+  assert.equal(guides.length, 2, 'each group indents its items with a left guide line');
+  // 顶部给一句多选用法提示；每行右侧是方框勾，没有按钮也没有底部确认栏。
+  assert.ok(labels.some(label => label.includes('可多选：点一行勾选或取消')));
+  assert.equal(descendants(tree).filter(node => node.props && node.props.role === 'checkbox').length, 2);
+  assert.equal(buttonLabels(tree).filter(label => label === '全选').length, 2, 'each group can be ticked as a whole');
+  assert.ok(buttonLabels(tree).includes('全选所有'));
+  assert.equal(buttonLabels(tree).includes('选择'), false);
+  assert.equal(buttonLabels(tree).includes('确认选择'), false);
+});
+
+test('selecting a knowledge base from its own row posts the selection for this conversation', async () => {
+  const { views } = await loadPlugin();
+  const tree = await render(views['main'].view);
+  const rows = descendants(tree).filter(node => node.props && node.props.role === 'checkbox');
+  assert.equal(rows.length, 2);
+  rows[1].props.onClick(); // 第二行是订阅库
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const post = calls.filter(call => call.path.includes('/selection/set') && call.options && call.options.method === 'POST');
+  assert.equal(post.length, 1);
+  const body = JSON.parse(post[0].options.body);
+  assert.equal(body.threadId, 'thread-abc');
+  assert.equal(body.selections.length, 1);
+  assert.equal(body.selections[0].knowledgeBaseId, 'kb-sub');
+  assert.equal(body.selections[0].askId, 'kb-sub');
+  assert.equal(body.selections[0].kind, 'subscribed');
+});
+
+test('unknown or switched conversation cannot post the previous selection', async () => {
+  const { views } = await loadPlugin();
+  let tree = await render(views['main'].view);
+  descendants(tree).filter(node => node.props && node.props.role === 'checkbox')[0].props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  mountedThread = '';
+  try {
+    mountedListener();
+    tree = renderOnce(views['main'].view);
+    const count = calls.filter(call => call.path.includes('/selection/set')).length;
+    const rows = descendants(tree).filter(node => node.props && node.props.role === 'checkbox');
+    assert.ok(rows.every(row => row.props['aria-disabled']));
+    rows[1].props.onClick();
+    assert.equal(calls.filter(call => call.path.includes('/selection/set')).length, count);
+    assert.equal(texts(tree).some(label => label.includes('已选定（1）')), false);
+  } finally {
+    mountedThread = 'thread-abc';
+    if (mountedListener) mountedListener();
+  }
+});
+
+test('the banner tells the user what to do next, with or without a selection', async () => {
+  const { views } = await loadPlugin();
+  let tree = await render(views['main'].view);
+  let labels = texts(tree);
+  assert.ok(labels.includes('还没有勾选知识库'));
+  assert.ok(labels.some(label => label.includes('可以在下面勾选一个或多个')));
+  const rows = descendants(tree).filter(node => node.props && node.props.role === 'checkbox');
+  rows[1].props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  tree = await render(views['main'].view);
+  labels = texts(tree);
+  assert.ok(labels.some(label => label.includes('已选定（1）：深证信（巨潮）公告库')));
+  assert.ok(labels.some(label => label.includes('下一步：回到对话框直接提问')));
+  assert.equal(labels.includes('还没有勾选知识库'), false);
+  assert.equal(labels.some(label => label.includes('已更新选择')), false, 'no success toast');
+});
+
+test('the selected row is highlighted and can be cleared from its own row', async () => {
+  const { views } = await loadPlugin();
+  const countPosts = () => calls.filter(call => call.path.includes('/selection/set') && call.options && call.options.method === 'POST').length;
+  const base = countPosts(); // calls 是文件级累积的，只看本用例新增的
+  let tree = await render(views['main'].view);
+  const rows = descendants(tree).filter(node => node.props && node.props.role === 'checkbox');
+  rows[1].props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  tree = await render(views['main'].view);
+  const labels = texts(tree);
+  assert.equal(labels.includes('已选定'), false, 'the ticked row no longer repeats a badge');
+  const checked = descendants(tree).filter(node => node.props && node.props.role === 'checkbox' && node.props['aria-checked'] === true);
+  assert.equal(checked.length, 1, 'exactly one row is ticked');
+  const mark = descendants(checked[0]).find(node => (node.children || []).join('') === '✓');
+  assert.ok(mark, 'the ticked row shows a check mark');
+  const highlighted = descendants(tree).find(node => node.props && node.props.style && String(node.props.style.border || '').includes('rgba(47,111,237,'));
+  assert.ok(highlighted, 'the ticked row is highlighted');
+  checked[0].props.onClick(); // 再点一次取消
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(countPosts(), base + 2);
+  const posts = calls.filter(call => call.path.includes('/selection/set') && call.options && call.options.method === 'POST');
+  assert.deepEqual(JSON.parse(posts[posts.length - 1].options.body).selections, []);
+});
+
+test('ticking several knowledge bases keeps the earlier ones and select-all covers every base', async () => {
+  const { views } = await loadPlugin();
+  const posts = () => calls.filter(call => call.path.includes('/selection/set') && call.options && call.options.method === 'POST');
+  const base = posts().length;
+  let tree = await render(views['main'].view);
+  const rows = descendants(tree).filter(node => node.props && node.props.role === 'checkbox');
+  assert.equal(rows.length, 2);
+  assert.ok(buttonLabels(tree).includes('全选所有'));
+  rows[0].props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  tree = await render(views['main'].view);
+  const second = descendants(tree).filter(node => node.props && node.props.role === 'checkbox');
+  second[1].props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const sent = posts();
+  assert.equal(sent.length, base + 2);
+  const body = JSON.parse(sent[sent.length - 1].options.body);
+  assert.deepEqual(body.selections.map(entry => entry.knowledgeBaseId), ['kb-own', 'kb-sub'], 'the second tick keeps the first one');
+  tree = await render(views['main'].view);
+  const labels = texts(tree);
+  assert.ok(labels.some(label => label.includes('已选定（2）：Lin的知识库、深证信（巨潮）公告库')));
+  assert.equal(descendants(tree).filter(node => node.props && node.props.role === 'checkbox' && node.props['aria-checked'] === true).length, 2);
+  // 两个库都勾上以后，「全选所有」变成「取消全选」，点一次清空。
+  assert.ok(buttonLabels(tree).includes('取消全选'));
+  const clearAll = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '取消全选');
+  clearAll.props.onClick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(JSON.parse(posts()[posts().length - 1].options.body).selections, []);
+});
+
+test('panel icon renders an svg', async () => {
+  const { views } = await loadPlugin();
+  const icon = views['sidebar.panellist'].view({ size: 20 });
+  assert.equal(icon.type, 'svg');
+});
+
+test('the Codex/Claude import flow is gone', async () => {
+  const { source } = await loadPlugin();
+  assert.doesNotMatch(source, /scanImports/);
+  assert.doesNotMatch(source, /importServers/);
+  assert.doesNotMatch(source, /Codex|Claude/);
+});
+
+test('setup asks only for the API key while path and client id are being detected', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const { views } = await loadPlugin();
+  const inputs = descendants(await render(views['main'].view)).filter(node => node.type === 'input');
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].props.type, 'password');
+});
+
+test('setup offers authorize, capture and save actions', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const { views } = await loadPlugin();
+  const buttons = buttonLabels(await render(views['main'].view));
+  assert.ok(buttons.includes('登录授权'));
+  assert.ok(buttons.includes('完成授权'));
+  assert.ok(buttons.includes('保存连接'));
+});
+
+test('each setup step reports its own status', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const { views } = await loadPlugin();
+  let tree = await render(views['main'].view);
+  let labels = texts(tree);
+  assert.ok(labels.includes('填 API Key'));
+  assert.ok(labels.includes('在浏览器里登录 IMA'));
+  assert.ok(labels.includes('抓取 Cookie'));
+  assert.ok(labels.includes('保存连接'));
+  assert.equal(labels.filter(label => label === '未完成').length, 4);
+  // 填了 key，第 1 步就变成已完成，其余三步保持未完成。
+  const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
+  key.props.onChange({ target: { value: 'sk-test' } });
+  tree = await render(views['main'].view);
+  labels = texts(tree);
+  assert.equal(labels.filter(label => label === '已完成').length, 1);
+  assert.equal(labels.filter(label => label === '未完成').length, 3);
+});
+
+test('saving before the cookie is captured marks the missing step instead of a vague error', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const { views } = await loadPlugin();
+  let tree = await render(views['main'].view);
+  const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
+  key.props.onChange({ target: { value: 'sk-test' } });
+  tree = await render(views['main'].view);
+  const form = descendants(tree).find(node => node.type === 'form');
+  assert.ok(form, 'the setup form should exist');
+  form.props.onSubmit({ preventDefault() {} });
+  tree = await render(views['main'].view);
+  const labels = texts(tree);
+  assert.equal(labels.filter(label => label === '还差这一步').length, 1);
+  assert.ok(labels.some(label => label.includes('先把上面标成「还差这一步」的步骤做完')));
+});
+
+test('a ready IMA connection collapses the card and blocks a duplicate connection', async () => {
+  statusPayload = { state: 'tools-visible', ready: 'ima' };
+  const { views } = await loadPlugin();
+  let tree = await render(views['main'].view);
+  assert.ok(texts(tree).some(label => label.includes('ima · IMA 工具已就绪')));
+  assert.equal(descendants(tree).filter(node => node.type === 'input').length, 0);
+  const head = descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接'));
+  assert.ok(head, 'connection card head should be clickable');
+  head.props.onClick();
+  tree = await render(views['main'].view);
+  assert.ok(texts(tree).some(label => label.includes('已有可用的 IMA 连接（ima）')));
+  assert.equal(descendants(tree).filter(node => node.type === 'input').length, 0);
+  assert.equal(buttonLabels(tree).includes('保存连接'), false);
+});
+
+test('panel header shows the plugin version', async () => {
+  const { views } = await loadPlugin();
+  const labels = texts(await render(views['main'].view));
+  assert.ok(labels.includes('v0.1.0'));
+});
+
+test('an already saved connection shows the configured summary instead of empty fields', async () => {
+  statusPayload = { state: 'tools-visible', ready: 'ima-plugin' };
+  connectorServers = [{ id: 'srv-1', name: 'ima-plugin', state: 'on' }];
+  try {
+    const { views } = await loadPlugin();
+    let tree = await render(views['main'].view);
+    const head = descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接'));
+    assert.ok(head, 'connection card head should be clickable');
+    head.props.onClick();
+    tree = await render(views['main'].view);
+    let labels = texts(tree);
+    assert.ok(labels.some(label => label.includes('已保存全部配置')));
+    assert.equal(descendants(tree).filter(node => node.type === 'input').length, 0, 'no empty inputs for a saved connection');
+    assert.equal(labels.filter(label => label === '未完成').length, 0, 'saved steps are not shown as to-do');
+    const reconfigure = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '重新配置');
+    assert.ok(reconfigure, 'a reconfigure action is offered');
+    reconfigure.props.onClick();
+    tree = await render(views['main'].view);
+    labels = texts(tree);
+    assert.equal(descendants(tree).filter(node => node.type === 'input' && node.props.type === 'password').length, 1, 'reconfiguring brings the form back');
+    assert.ok(labels.some(label => label.includes('重新配置会覆盖已保存的值')));
+    assert.ok(buttonLabels(tree).includes('取消'));
+  } finally {
+    connectorServers = [];
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('without the opencli bridge the automatic path stays and the manual steps open', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const previous = bootstrapPayload;
+  bootstrapPayload = { ...previous, bridge: { ok: false, extensionConnected: false } };
+  try {
+    const { views } = await loadPlugin();
+    const tree = await render(views['main'].view);
+    const buttons = buttonLabels(tree);
+    assert.ok(buttons.includes('完成授权'), 'the automatic capture button is kept');
+    assert.ok(buttons.includes('复制代码'));
+    assert.ok(buttons.includes('保存连接'));
+    const link = descendants(tree).find(node => node.type === 'a' && String(node.props.href || '').includes('ima.qq.com'));
+    assert.ok(link, 'manual mode opens the login page with a plain link instead of a bridge call');
+    const labels = texts(tree);
+    assert.ok(labels.some(label => label.includes('自动抓取暂时不可用')));
+    assert.ok(labels.some(label => label.includes('console-snippet')));
+    assert.equal(descendants(tree).filter(node => node.type === 'textarea').length, 1, 'the cookie box is visible right away');
+  } finally {
+    bootstrapPayload = previous;
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('manual mode warns about a cookie without login state and refuses to save it', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  saves.length = 0;
+  const previous = bootstrapPayload;
+  bootstrapPayload = { ...previous, bridge: { ok: false, extensionConnected: false } };
+  try {
+    const { views } = await loadPlugin();
+    let tree = await render(views['main'].view);
+    const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
+    key.props.onChange({ target: { value: 'sk-test' } });
+    tree = await render(views['main'].view);
+    const textarea = descendants(tree).find(node => node.type === 'textarea');
+    textarea.props.onChange({ target: { value: 'x-ima-cookie: IMA-GUID=abc; PLATFORM=web' } });
+    tree = await render(views['main'].view);
+    assert.ok(texts(tree).some(label => label.includes('IMA-TOKEN')), 'the incomplete cookie is called out');
+    const form = descendants(tree).find(node => node.type === 'form');
+    await form.props.onSubmit({ preventDefault() {} });
+    assert.equal(saves.length, 0, 'an incomplete cookie is never saved');
+  } finally {
+    bootstrapPayload = previous;
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('manual mode saves a pasted cookie after stripping the header prefix', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  saves.length = 0;
+  const previous = bootstrapPayload;
+  bootstrapPayload = { ...previous, bridge: { ok: false, extensionConnected: false } };
+  try {
+    const { views } = await loadPlugin();
+    let tree = await render(views['main'].view);
+    const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
+    key.props.onChange({ target: { value: 'sk-test' } });
+    tree = await render(views['main'].view);
+    const textarea = descendants(tree).find(node => node.type === 'textarea');
+    textarea.props.onChange({ target: { value: 'x-ima-cookie: IMA-GUID=abc; IMA-TOKEN=tok; IMA-UID=42' } });
+    tree = await render(views['main'].view);
+    const form = descendants(tree).find(node => node.type === 'form');
+    await form.props.onSubmit({ preventDefault() {} });
+    assert.equal(saves.length, 1);
+    const cookie = saves[0].env.find(item => item.key === 'IMA_COOKIE');
+    assert.equal(cookie.value, 'IMA-GUID=abc; IMA-TOKEN=tok; IMA-UID=42');
+  } finally {
+    bootstrapPayload = previous;
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('manual mode says so when the console snippet has not been loaded yet', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const previous = bootstrapPayload;
+  bootstrapPayload = { ...previous, bridge: { ok: false, extensionConnected: false }, manual: null };
+  try {
+    const { views } = await loadPlugin();
+    const tree = await render(views['main'].view);
+    const labels = texts(tree);
+    assert.ok(labels.some(label => label.includes('重启一次 DSH')));
+    assert.equal(buttonLabels(tree).includes('复制代码'), false);
+  } finally {
+    bootstrapPayload = previous;
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});

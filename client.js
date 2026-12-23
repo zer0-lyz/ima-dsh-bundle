@@ -1,0 +1,827 @@
+window.__ModuleLoader__.load({
+  id: '@local/ima-dsh-bundle',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    const PREFIX = '/api/ima-guide';
+    const OWN_NAME = 'ima-plugin';
+    const NS = 'local-ima-guide';
+    const PANEL_ID = 'ima-guide';
+    const TAB_ID = '@local/ima-dsh-bundle/sidebar';
+    const DIAG_KEY = 'ima-guide:diag';
+    // 面板里能直接点开的两个页面：申请 API Key 的开放平台、登录授权用的 IMA 首页。
+    const IMA_KEY_URL = 'https://ima.qq.com/agent-interface';
+    const IMA_HOME_URL = 'https://ima.qq.com/';
+
+    const dictionaries = {
+      zh: {
+        panel: 'IMA 知识库', title: 'IMA 知识库', refresh: '刷新', refreshing: '刷新中…',
+        thread: '当前对话', threadUnknown: '未识别到当前对话（在右侧栏打开本面板即可识别）',
+        connection: '连接', status: '连接状态', toolsReady: 'IMA 工具已就绪', toolsMissing: '当前会话看不到 IMA 工具', toolsUnknown: '工具注册表不可用',
+        noRows: '还没有 IMA 连接，展开后完成配置。', rowOn: '已启用', rowOff: '已停用', rowFailed: '启动失败',
+        kb: '知识库', kbLoading: '正在读取知识库…', kbEmpty: '没有读到知识库。', kbError: '读取知识库失败。',
+        kbOwn: '自建', kbShared: '共享', kbSubscribed: '订阅', kbOther: '其他',
+        docs: '篇', current: '当前', confirm: '确认选择', confirming: '正在保存…', clear: '取消选择',
+        kbHint: '可多选：点一行勾选或取消，可以按分组全选，也可以「全选所有」；提问时会对勾选的每个库分别检索再汇总。一个都不勾也可以提问，我会自己挑合适的库。',
+        selectedBadge: '已选定',
+        selected: '已选定', selectedHint: '下一步：回到对话框直接提问；勾选后只查这里选中的库，一个都不勾时我会自己挑合适的库。',
+        noneTitle: '还没有勾选知识库', noneHint: '可以在下面勾选一个或多个；不勾也可以直接提问，我会自己挑合适的库。',
+        askIdMissing: '部分所选知识库的问答 ID 未验证，请取消后重新勾选；未验证的库不能用于问答。',
+        needKb: '先点选一个知识库。', cleared: '已取消选择。', saved2: '已更新选择。',
+        selectAll: '全选所有', clearAll: '取消全选', groupAll: '全选', groupClear: '取消',
+        setup: '连接配置', setupHint: '一共 4 步，每步都标了状态；做完前 3 步再保存。',
+        step1: '填 API Key', step2: '在浏览器里登录 IMA', step3: '抓取 Cookie', step4: '保存连接',
+        step2Hint: '点「登录授权」会在 Chrome 里打开 IMA 登录页（没看到就切到 Chrome 窗口）；登录完成后回到这里做第 3 步。',
+        step2Doing: '登录页已在 Chrome 打开，没看到就切到 Chrome 窗口；登录完成后点第 3 步的「完成授权」。',
+        step3Hint: '点「完成授权」，插件会到 IMA 页面里把 x-ima-cookie 抓回来；抓不到时在那个页面里随便点一下再试，也可以手动填。',
+        step4Hint: '前 3 步都完成后保存，插件会新建一条名为 ima-plugin 的连接。',
+        stTodo: '未完成', stDoing: '进行中', stDone: '已完成', stBlocked: '还差这一步',
+        blockedHint: '先把上面标成「还差这一步」的步骤做完，再保存。',
+        key: 'API Key', keyHint: '在 ima.qq.com/agent-interface 申请', keyLink: '打开 IMA 开放平台申请 API Key →', loginLink: '打开 IMA 登录页 →',
+        path: 'server.mjs 路径', pathAuto: '已自动识别', client: 'Client ID', clientAuto: '已自动读取',
+        bridge: '浏览器桥', bridgeOk: '已连接', bridgeBad: '未连接', bridgeHint: '自动抓取授权需要 opencli 浏览器扩展；未连接时可展开下方「手动填入 Cookie」。',
+        login: '登录授权', loginDone: '已打开登录页', capture: '完成授权', capturing: '正在抓取…', captured: '已拿到授权',
+        cookie: 'x-ima-cookie', cookieManual: '手动填入 Cookie', cookieHint: '浏览器登录 IMA 后，F12 → Network → 发一条消息 → 复制 /cgi-bin/assistant/qa 请求头里的 x-ima-cookie；里面必须带 IMA-TOKEN、IMA-UID、IMA-REFRESH-TOKEN，否则服务端会报登录过期。',
+        step2Manual: '没装 opencli 也能用：点下面的链接会在浏览器新标签打开 IMA 登录页，登录后回来做第 3 步。',
+        loginManual: '打开 IMA 登录页',
+        bridgeHintManual: '没有检测到 opencli 浏览器扩展：自动抓取暂时不可用，可以按第 3 步手动取 Cookie；装好扩展后刷新面板就能恢复自动路径。',
+        captureNeedsBridge: '没检测到浏览器桥，自动抓取不可用；已展开下面的手动步骤。',
+        step3Manual: '在刚打开的 IMA 页面按 F12 → Console，粘贴下面这段代码回车；它会自动把完整 Cookie 复制到剪贴板，再粘贴到下面的输入框。',
+        copySnippet: '复制代码', copiedSnippet: '已复制',
+        snippetMissing: '控制台代码还没加载出来：重启一次 DSH 就会出现在这里。',
+        cookieIncomplete: '这段 Cookie 里没有 IMA-TOKEN / IMA-UID，服务端会报登录过期；请用上面的控制台代码重新取一次。',
+        save: '保存连接', update: '更新连接', saving: '正在保存…',
+        needKey: '请先粘贴 API Key。', needPath: '没有找到 server.mjs，请填写绝对路径。', needClient: '请填写 Client ID。',
+        needCookie: '还没有授权：先点「登录授权」，或手动填入 Cookie。',
+        foreign: '已存在别的 IMA 连接，请在连接器管理器里维护；这里不会重复创建。',
+        readyNote: '已有可用的 IMA 连接（{name}），这里不用再新建；需要更换请到连接器管理器。',
+        configuredNote: '连接 {name} 已保存全部配置；出于安全不显示明文。需要更换请点「重新配置」。',
+        configuredStep1: 'API Key 和 Client ID 已保存。', configuredStep2: 'IMA 登录已完成。', configuredStep3: 'x-ima-cookie 已保存。',
+        reconfigure: '重新配置', reconfigureHint: '重新配置会覆盖已保存的值，需要重新填写全部信息。', cancelReconfigure: '取消',
+        saved: '连接已保存，工具就绪后即可使用。', failed: '操作失败，请到连接器管理器查看。',
+        crashed: 'IMA 面板渲染失败。',
+      },
+      en: {
+        panel: 'IMA knowledge bases', title: 'IMA knowledge bases', refresh: 'Refresh', refreshing: 'Refreshing…',
+        thread: 'Conversation', threadUnknown: 'Current conversation not detected (open this panel in the right sidebar)',
+        connection: 'Connection', status: 'Connection', toolsReady: 'IMA tools ready', toolsMissing: 'IMA tools not visible in this session', toolsUnknown: 'Tool registry unavailable',
+        noRows: 'No IMA connection yet; expand to finish the setup.', rowOn: 'on', rowOff: 'off', rowFailed: 'failed to start',
+        kb: 'Knowledge bases', kbLoading: 'Reading knowledge bases…', kbEmpty: 'No knowledge base returned.', kbError: 'Failed to read knowledge bases.',
+        kbOwn: 'Own', kbShared: 'Shared', kbSubscribed: 'Subscribed', kbOther: 'Other',
+        docs: 'docs', current: 'current', confirm: 'Confirm selection', confirming: 'Saving…', clear: 'Clear selection',
+        kbHint: 'Multi-select: click a row to tick or untick it, tick a whole group, or use "Select all"; questions are asked against every ticked knowledge base and merged. With nothing ticked you can still ask and I will pick suitable ones.',
+        selectedBadge: 'Selected',
+        selected: 'Selected', selectedHint: 'Next: just ask in the chat; only the ticked knowledge bases are queried, and with nothing ticked I pick suitable ones.',
+        noneTitle: 'No knowledge base ticked yet', noneHint: 'Tick one or more below, or just ask and I will pick suitable ones.',
+        askIdMissing: 'Some selected knowledge bases have an unverified question ID. Untick and reselect them; unverified bases cannot be queried.',
+        needKb: 'Pick a knowledge base first.', cleared: 'Selection cleared.', saved2: 'Selection updated.',
+        selectAll: 'Select all', clearAll: 'Clear all', groupAll: 'All', groupClear: 'Clear',
+        setup: 'Setup', setupHint: 'Four steps, each with its own status; finish the first three, then save.',
+        step1: 'Paste the API key', step2: 'Sign in to IMA in your browser', step3: 'Capture the cookie', step4: 'Save the connection',
+        step2Hint: '"Authorize" opens the IMA login page in Chrome (switch to the Chrome window if you do not see it); once you are signed in, come back and do step 3.',
+        step2Doing: 'The login page is open in Chrome — switch to that window if needed. Finish signing in, then click "Finish authorization" in step 3.',
+        step3Hint: '"Finish authorization" reads x-ima-cookie from the IMA page itself; if it misses, click around on that page and retry, or paste it manually.',
+        step4Hint: 'Save after the first three steps; the plugin creates a connection named ima-plugin.',
+        stTodo: 'To do', stDoing: 'In progress', stDone: 'Done', stBlocked: 'Still needed',
+        blockedHint: 'Finish the steps marked "Still needed" above, then save.',
+        key: 'API key', keyHint: 'Request one at ima.qq.com/agent-interface', keyLink: 'Open the IMA open platform to request an API key →', loginLink: 'Open the IMA login page →',
+        path: 'server.mjs path', pathAuto: 'auto-detected', client: 'Client ID', clientAuto: 'auto-read',
+        bridge: 'Browser bridge', bridgeOk: 'connected', bridgeBad: 'not connected', bridgeHint: 'Automatic capture needs the opencli browser extension; without it, expand "Paste cookie manually" below.',
+        login: 'Authorize', loginDone: 'Login page opened', capture: 'Finish authorization', capturing: 'Capturing…', captured: 'Authorized',
+        cookie: 'x-ima-cookie', cookieManual: 'Paste cookie manually', cookieHint: 'After signing in to IMA: F12 → Network → send a message → copy the x-ima-cookie request header of /cgi-bin/assistant/qa; it must contain IMA-TOKEN, IMA-UID and IMA-REFRESH-TOKEN, otherwise the server reports an expired login.',
+        step2Manual: 'No opencli needed: the link below opens the IMA login page in a new browser tab; sign in, then come back for step 3.',
+        loginManual: 'Open the IMA login page',
+        bridgeHintManual: 'The opencli browser extension was not detected, so automatic capture is unavailable for now; follow step 3 to paste the cookie manually. Install the extension and refresh the panel to get the automatic path back.',
+        captureNeedsBridge: 'No browser bridge detected, so automatic capture is unavailable; the manual steps below are now expanded.',
+        step3Manual: 'On the IMA page press F12 → Console, paste the code below and press Enter; it copies the full cookie to your clipboard, then paste it into the box below.',
+        copySnippet: 'Copy code', copiedSnippet: 'Copied',
+        snippetMissing: 'The console code is not loaded yet; restart DSH once and it will show up here.',
+        cookieIncomplete: 'This cookie has no IMA-TOKEN / IMA-UID, so the server will report an expired login; run the console code above again.',
+        save: 'Save connection', update: 'Update connection', saving: 'Saving…',
+        needKey: 'Paste the API key first.', needPath: 'server.mjs not found; enter an absolute path.', needClient: 'Enter the Client ID.',
+        needCookie: 'Not authorized yet: click "Authorize" or paste the cookie manually.',
+        foreign: 'Another IMA connection already exists; manage it in the connector manager. Nothing is created here.',
+        readyNote: 'A ready IMA connection already exists ({name}); nothing to create here. Manage it in the connector manager.',
+        configuredNote: 'Connection {name} already has everything saved; values are not shown for safety. Click "Reconfigure" to replace them.',
+        configuredStep1: 'API key and Client ID are saved.', configuredStep2: 'IMA sign-in is done.', configuredStep3: 'x-ima-cookie is saved.',
+        reconfigure: 'Reconfigure', reconfigureHint: 'Reconfiguring overwrites the saved values; fill in everything again.', cancelReconfigure: 'Cancel',
+        saved: 'Connection saved; it works once the tools are ready.', failed: 'Operation failed; check the connector manager.',
+        crashed: 'IMA panel failed to render.',
+      },
+    };
+
+    // 与 connector-suite 同一套主题变量，深浅色都跟着宿主走。
+    const OK = 'var(--dsw-alias-state-success-primary,#2e7d32)';
+    const BAD = 'var(--dsw-alias-state-error-primary,#c0392b)';
+    const WARN = 'var(--dsw-alias-state-warn-primary,#b26a00)';
+    const BRAND = 'var(--dsw-alias-brand-primary,#2f6fed)';
+    // 选中态的圆点用固定蓝，和左侧会话列表的选中蓝保持一致，不随主题主色变黑。
+    const ACCENT = '#2f6fed';
+    const S = {
+      root: { padding: '10px 12px 16px', fontSize: 13, lineHeight: 1.5, color: 'var(--dsw-alias-label-primary,#222)', overflow: 'auto', height: '100%', boxSizing: 'border-box', minWidth: 0, overflowWrap: 'anywhere', maxWidth: 760 },
+      head: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 },
+      title: { fontSize: 14, fontWeight: 600 },
+      section: { borderTop: '1px solid var(--dsw-alias-border-l1,#ececec)', marginTop: 12, paddingTop: 10 },
+      sectionHead: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 },
+      sectionLabel: { fontSize: 11, fontWeight: 600, letterSpacing: '0.02em', color: 'var(--dsw-alias-label-secondary,#999)' },
+      card: { border: '1px solid var(--dsw-alias-border-l1,#ececec)', borderRadius: 8, padding: '8px 10px', marginTop: 10 },
+      cardHead: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', padding: 0, border: 'none', background: 'transparent', color: 'inherit', fontFamily: 'inherit', fontSize: 13, fontWeight: 600, textAlign: 'left', cursor: 'pointer' },
+      caret: { fontSize: 11, color: 'var(--dsw-alias-label-secondary,#999)', flexShrink: 0 },
+      cardSummary: { marginLeft: 'auto', fontSize: 12, fontWeight: 400, color: 'var(--dsw-alias-label-secondary,#999)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
+      row: { display: 'flex', alignItems: 'center', gap: 6, padding: '3px 0', minWidth: 0 },
+      grow: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      dot: { width: 6, height: 6, borderRadius: '50%', flexShrink: 0 },
+      tag: { fontSize: 11, padding: '0 5px', borderRadius: 4, lineHeight: '18px', background: 'var(--dsw-alias-bg-layer-1,#f3f3f3)', color: 'var(--dsw-alias-label-secondary,#777)', flexShrink: 0 },
+      badgeSoft: { fontSize: 11, padding: '0 5px', borderRadius: 4, lineHeight: '18px', background: 'var(--dsw-alias-bg-layer-1,#f3f3f3)', color: BRAND, flexShrink: 0 },
+      badgeWarn: { fontSize: 11, padding: '0 5px', borderRadius: 4, lineHeight: '18px', background: 'var(--dsw-alias-bg-layer-1,#f3f3f3)', color: WARN, flexShrink: 0 },
+      hint: { fontSize: 12, color: 'var(--dsw-alias-label-secondary,#999)' },
+      // 当前对话那一行：标题可能很长，截断而不是换行，鼠标悬停仍能看到会话 id。
+      threadLine: { fontSize: 12, color: 'var(--dsw-alias-label-secondary,#999)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      versionTag: { fontSize: 11, lineHeight: '16px', padding: '0 6px', borderRadius: 8, color: 'var(--dsw-alias-label-secondary,#999)', background: 'var(--dsw-alias-bg-layer-1,#f3f3f3)' },
+      link: { color: 'var(--dsw-alias-brand-primary,#2f6fed)', textDecoration: 'none', cursor: 'pointer' },
+      btn: { fontSize: 12, padding: '3px 8px', borderRadius: 6, whiteSpace: 'nowrap', border: '1px solid var(--dsw-alias-border-l1,#ddd)', background: 'transparent', color: 'inherit', cursor: 'pointer', flexShrink: 0 },
+      btnPrimary: { fontSize: 12, padding: '3px 10px', borderRadius: 6, whiteSpace: 'nowrap', border: 'none', background: BRAND, color: '#fff', cursor: 'pointer', flexShrink: 0 },
+      iconBtn: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24, padding: 0, borderRadius: 6, border: '1px solid var(--dsw-alias-border-l1,#ddd)', background: 'transparent', color: 'var(--dsw-alias-label-secondary,#777)', cursor: 'pointer', flexShrink: 0 },
+      field: { display: 'block', margin: '8px 0' },
+      input: { display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 4, padding: '5px 8px', fontSize: 12, fontFamily: 'inherit', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l1,#ddd)', background: 'transparent', color: 'inherit' },
+      textarea: { display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 4, padding: '6px 8px', fontSize: 12, fontFamily: 'inherit', borderRadius: 6, border: '1px solid var(--dsw-alias-border-l1,#ddd)', background: 'transparent', color: 'inherit', resize: 'vertical' },
+      groupLabel: { fontSize: 11, fontWeight: 600, letterSpacing: '0.02em', color: 'var(--dsw-alias-label-secondary,#999)' },
+      // 板块之间用一条横线隔开；板块内的条目挂在一条竖线下面，表示从属关系。
+      groupBlock: { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--dsw-alias-border-l1,#e6e6e6)' },
+      groupFirst: { marginTop: 2 },
+      groupHead: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 },
+      groupBar: { flex: 'none', width: 3, height: 12, borderRadius: 2 },
+      groupCount: { fontSize: 11, lineHeight: '16px', padding: '0 6px', borderRadius: 8, color: 'var(--dsw-alias-label-secondary,#999)', background: 'var(--dsw-alias-bg-layer-1,#f3f3f3)' },
+      groupBody: { marginLeft: 4, paddingLeft: 8, borderLeft: '1px solid var(--dsw-alias-border-l1,#ececec)' },
+      item: active => ({ display: 'flex', alignItems: 'center', gap: 6, width: '100%', textAlign: 'left', padding: '5px 8px', marginBottom: 2, borderRadius: 6, cursor: 'pointer', border: 'none', background: active ? 'var(--dsw-alias-bg-layer-1,#f3f3f3)' : 'transparent', color: active ? BRAND : 'inherit', fontFamily: 'inherit', fontSize: 13 }),
+      // 选中的那一行照左侧会话列表的选中态做：浅蓝底 + 细蓝边 + 「已选定」标记。
+      itemSelected: { background: 'var(--dsw-alias-bg-selected,#eaf1ff)', border: '1px solid rgba(47,111,237,0.35)', borderRadius: 8, padding: '5px 8px' },
+      // 右侧单选圆点：未选空心，选中实心带白芯。
+      radio: { flex: 'none', width: 16, height: 16, borderRadius: '50%', border: '1.5px solid rgba(0,0,0,0.28)', boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
+      radioOn: { flex: 'none', width: 16, height: 16, borderRadius: '50%', border: '1.5px solid ' + ACCENT, background: ACCENT, boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
+      radioDot: { width: 6, height: 6, borderRadius: '50%', background: '#fff' },
+      checkbox: { flex: 'none', width: 16, height: 16, borderRadius: 4, border: '1.5px solid rgba(0,0,0,0.28)', boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
+      checkboxOn: { flex: 'none', width: 16, height: 16, borderRadius: 4, border: '1.5px solid ' + ACCENT, background: ACCENT, boxSizing: 'border-box', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontSize: 11, lineHeight: 1 },
+      linkBtn: { border: 'none', background: 'transparent', color: BRAND, fontSize: 12, lineHeight: '18px', cursor: 'pointer', padding: '0 4px', fontFamily: 'inherit' },
+      itemMain: { flex: 1, minWidth: 0 },
+      itemTitle: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      itemMeta: { fontSize: 11, color: 'var(--dsw-alias-label-secondary,#999)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      // 选中/未选中都用一块明显的提示条：选中是蓝底实边，未选中是灰底虚线边。
+      bannerOn: { margin: '6px 0 8px', padding: '8px 10px', borderRadius: 8, background: 'var(--dsw-alias-bg-selected,#eaf1ff)', border: '1px solid rgba(47,111,237,0.35)' },
+      bannerOff: { margin: '6px 0 8px', padding: '8px 10px', borderRadius: 8, background: 'var(--dsw-alias-bg-layer-1,#f6f6f6)', border: '1px dashed var(--dsw-alias-border-l1,#dcdcdc)' },
+      bannerTitle: { fontSize: 13, fontWeight: 600, marginBottom: 2 },
+      bannerHint: { fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-label-secondary,#666)' },
+      // 分步引导：每步一行，左边序号徽标（做完变 ✓），右边状态胶囊。
+      stepFirst: { display: 'flex', gap: 8, padding: '2px 0 10px' },
+      step: { display: 'flex', gap: 8, padding: '10px 0', borderTop: '1px solid var(--dsw-alias-border-l1,#eee)' },
+      stepBadge: done => ({ flex: 'none', width: 18, height: 18, borderRadius: '50%', fontSize: 11, lineHeight: '18px', textAlign: 'center', fontWeight: 600, background: done ? OK : 'var(--dsw-alias-bg-layer-1,#ececec)', color: done ? '#fff' : 'var(--dsw-alias-label-secondary,#888)' }),
+      stepMain: { flex: 1, minWidth: 0 },
+      stepHead: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 },
+      stepTitle: { fontSize: 13, fontWeight: 600 },
+      stepHint: { fontSize: 12, lineHeight: 1.5, color: 'var(--dsw-alias-label-secondary,#777)', marginBottom: 6 },
+      chipTodo: { fontSize: 11, lineHeight: '16px', padding: '0 6px', borderRadius: 8, background: 'var(--dsw-alias-bg-layer-1,#f0f0f0)', color: 'var(--dsw-alias-label-secondary,#888)' },
+      chipDoing: { fontSize: 11, lineHeight: '16px', padding: '0 6px', borderRadius: 8, background: 'var(--dsw-alias-state-warn-bg,#fff4e0)', color: WARN },
+      chipDone: { fontSize: 11, lineHeight: '16px', padding: '0 6px', borderRadius: 8, background: 'var(--dsw-alias-state-success-bg,#e7f5e8)', color: OK },
+      chipBlocked: { fontSize: 11, lineHeight: '16px', padding: '0 6px', borderRadius: 8, background: 'var(--dsw-alias-state-danger-bg,#fdecea)', color: 'var(--dsw-alias-state-danger-primary,#c62828)' },
+      pre: { whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12, margin: '6px 0 0', padding: 8, borderRadius: 6, background: 'var(--dsw-alias-bg-layer-1,#f3f3f3)', maxHeight: 320, overflow: 'auto' },
+      errorBox: { borderLeft: '2px solid ' + BAD, paddingLeft: 8, margin: '6px 0' },
+      warnBox: { borderLeft: '2px solid ' + WARN, paddingLeft: 8, margin: '6px 0' },
+      toast: { position: 'sticky', top: 0, zIndex: 1, padding: '6px 10px', borderRadius: 6, color: '#fff', fontSize: 12, marginBottom: 8 },
+      disclosure: { display: 'flex', alignItems: 'center', gap: 6, width: '100%', padding: 0, border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-secondary,#999)', fontFamily: 'inherit', fontSize: 11, fontWeight: 600, letterSpacing: '0.02em', textAlign: 'left', cursor: 'pointer' },
+    };
+
+    let localeService;
+    let clientContext;
+    const isImaName = value => typeof value === 'string' && /(?:^|[^a-z])ima(?:[^a-z]|$)/i.test(value);
+    const shortId = value => (typeof value === 'string' && value.length > 12 ? value.slice(0, 12) + '…' : value || '');
+
+    // 面板看不到控制台，注册结果写进 localStorage，排查「右侧栏没有入口」时直接看它。
+    function diag(patch) {
+      try {
+        const previous = JSON.parse(localStorage.getItem(DIAG_KEY) || '{}');
+        localStorage.setItem(DIAG_KEY, JSON.stringify({ ...previous, ...patch }).slice(0, 2000));
+      } catch { /* 诊断失败不影响面板 */ }
+    }
+
+    // 面板抛错会整片空白，所以每个服务查找都包一层。
+    function remoteOf() {
+      try {
+        if (clientContext && clientContext.remote) return clientContext.remote;
+        if (clientContext && typeof clientContext.get === 'function') return clientContext.get('remote') || null;
+      } catch { /* 由调用方处理不可用 */ }
+      return null;
+    }
+    function translator() {
+      try {
+        if (localeService && typeof localeService.bind === 'function') {
+          const bound = localeService.bind(NS);
+          if (typeof bound === 'function') return key => { try { return bound(key); } catch { return key; } };
+        }
+      } catch { /* 退回原始 key */ }
+      return key => key;
+    }
+    function useLocale() {
+      try {
+        if (localeService && typeof React.useSyncExternalStore === 'function' && typeof localeService.subscribe === 'function' && typeof localeService.getSnapshot === 'function') {
+          React.useSyncExternalStore(localeService.subscribe.bind(localeService), localeService.getSnapshot.bind(localeService));
+        }
+      } catch { /* 语言刷新是可选的 */ }
+      return translator();
+    }
+    async function api(path, options) {
+      const response = await fetch(PREFIX + path, options);
+      const text = await response.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch { data = null; }
+      if (!response.ok) throw new Error((data && data.error) || text || response.statusText);
+      return data || {};
+    }
+    function RefreshIcon() {
+      return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+        h('path', { d: 'M20 11a8 8 0 1 0-2.3 6' }), h('path', { d: 'M20 4v7h-7' }));
+    }
+    function refreshButton(t, busy, onClick) {
+      return h('button', { style: S.iconBtn, onClick, disabled: busy, title: busy ? t('refreshing') : t('refresh'), 'aria-label': t('refresh') }, h(RefreshIcon));
+    }
+
+    // apply() 把「当前对话」的能力塞进来，面板组件自己拿不到 ctx。
+    const panelBridge = { mounted: () => null };
+    function useThreadId() {
+      const [threadId, setThreadId] = React.useState('');
+      React.useEffect(() => {
+        let off = () => {};
+        try {
+          const mounted = panelBridge.mounted();
+          if (mounted && typeof mounted.getSnapshot === 'function') {
+            setThreadId(mounted.getSnapshot() || '');
+            if (typeof mounted.subscribe === 'function') off = mounted.subscribe(() => setThreadId(mounted.getSnapshot() || ''));
+          }
+        } catch { /* 没有右侧栏上下文就当识别不到 */ }
+        return () => { try { off(); } catch { /* 已经解绑 */ } };
+      }, []);
+      return threadId;
+    }
+
+    // 会话标题来自 session 的 title 投影（@deepseek-ai/dsh-session-title 声明的 SessionProjectionMap.title），
+    // 走 ctx.get('sessions') 的可选访问，不写进 inject：会话服务缺席时面板照常渲染，只是退回短 id。
+    function sessionsOf() {
+      try {
+        if (clientContext && typeof clientContext.get === 'function') {
+          const found = clientContext.get('sessions');
+          if (found) return found;
+        }
+        if (clientContext && clientContext.sessions) return clientContext.sessions;
+      } catch { /* 没有会话服务就当没有标题 */ }
+      return null;
+    }
+    function titleOf(value) {
+      if (typeof value === 'string') return value.trim();
+      if (value && typeof value === 'object') {
+        for (const key of ['title', 'text', 'value']) {
+          const found = value[key];
+          if (typeof found === 'string' && found.trim()) return found.trim();
+        }
+      }
+      return '';
+    }
+    function useThreadTitle(threadId) {
+      const [title, setTitle] = React.useState('');
+      React.useEffect(() => {
+        let off = () => {};
+        if (!threadId) { setTitle(''); return () => {}; }
+        try {
+          const sessions = sessionsOf();
+          const binding = sessions && typeof sessions.binding === 'function' ? sessions.binding(threadId) : null;
+          const projections = binding && binding.session && binding.session.projections;
+          const face = projections && typeof projections.faceOf === 'function' ? projections.faceOf('title') : null;
+          if (face && typeof face.getSnapshot === 'function') {
+            const read = () => setTitle(titleOf(face.getSnapshot()));
+            read();
+            if (typeof face.subscribe === 'function') off = face.subscribe(read);
+          } else setTitle('');
+        } catch { setTitle(''); }
+        return () => { try { off(); } catch { /* 已经解绑 */ } };
+      }, [threadId]);
+      return title;
+    }
+
+    // 连接器行只订阅一次，状态卡和配置卡共用。
+    function useConnectors() {
+      const remote = remoteOf();
+      const [state, setState] = React.useState({ loading: true, available: false, revision: '', servers: [] });
+      React.useEffect(() => {
+        if (!remote || !remote.connectors || typeof remote.$stream !== 'function') { setState({ loading: false, available: false, revision: '', servers: [] }); return; }
+        let active = true;
+        const stream = remote.$stream({ name: 'IMA connector rows', open: signal => remote.connectors.watchServers(signal), ended: () => new Error('Connector stream ended') });
+        (async () => {
+          try {
+            for await (const item of stream) {
+              if (!active) return;
+              const value = item.value;
+              setState({ loading: false, available: Boolean(value && value.available), revision: (value && value.revision) || '', servers: value && value.available && Array.isArray(value.servers) ? value.servers : [] });
+              item.accept();
+            }
+          } catch { if (active) setState({ loading: false, available: false, revision: '', servers: [] }); }
+        })();
+        return () => { active = false; void stream.dispose(); };
+      }, [remote]);
+      return state;
+    }
+
+    // 工具可见性只读一次：折叠逻辑和状态卡片共用同一份，避免两个请求互相覆盖。
+    function useImaStatus(refreshTick) {
+      const [tools, setTools] = React.useState(null);
+      const [busy, setBusy] = React.useState(false);
+      React.useEffect(() => {
+        let active = true;
+        (async () => {
+          setBusy(true);
+          try { const data = await api('/status'); if (active) setTools(data.status || null); }
+          catch { if (active) setTools(null); }
+          finally { if (active) setBusy(false); }
+        })();
+        return () => { active = false; };
+      }, [refreshTick]);
+      return { tools, busy };
+    }
+
+    // 版本号由 host 侧从 package.json 读，避免在 client.js 里硬编码一份。
+    function useVersion() {
+      const [version, setVersion] = React.useState('');
+      React.useEffect(() => {
+        let active = true;
+        (async () => {
+          try {
+            const data = await api('/version');
+            if (active) setVersion(typeof data.version === 'string' ? data.version : '');
+          } catch { if (active) setVersion(''); }
+        })();
+        return () => { active = false; };
+      }, []);
+      return version;
+    }
+
+    function ConnectionCard({ connectors, status, onRefresh }) {
+      const t = useLocale();
+      const tools = status.tools;
+      const busy = status.busy;
+      const toolState = !tools ? 'unknown' : tools.state === 'tools-visible' ? 'ready' : tools.state === 'tools-missing' ? 'missing' : 'unknown';
+      const rows = connectors.servers.filter(server => isImaName(server.name) || isImaName(server.id));
+      return h('div', { style: S.section },
+        h('div', { style: S.sectionHead },
+          h('span', { style: S.sectionLabel }, t('status')),
+          h('span', { style: { flex: 1 } }),
+          refreshButton(t, busy, onRefresh)),
+        h('div', { style: S.row },
+          h('span', { style: { ...S.dot, background: toolState === 'ready' ? OK : toolState === 'missing' ? BAD : WARN } }),
+          h('span', { style: S.grow }, toolState === 'ready' ? t('toolsReady') : toolState === 'missing' ? t('toolsMissing') : t('toolsUnknown')),
+          tools && tools.ready ? h('span', { style: S.badgeSoft }, tools.ready) : null),
+        connectors.loading ? h('div', { style: S.hint }, '…')
+          : rows.length === 0 ? h('div', { style: S.hint }, t('noRows'))
+          : rows.map(server => h('div', { key: server.id, style: S.row },
+            h('span', { style: { ...S.dot, background: server.state === 'on' ? OK : server.state === 'off' ? WARN : BAD } }),
+            h('span', { style: S.grow, title: server.name || server.id }, server.name || server.id),
+            h('span', { style: server.state === 'on' ? S.badgeSoft : S.tag }, server.state === 'on' ? t('rowOn') : server.state === 'off' ? t('rowOff') : t('rowFailed')),
+            server.state === 'failed' && server.error ? h('span', { style: S.hint, title: server.error }, server.error) : null)));
+    }
+
+    // 手动粘贴的 Cookie 可能带 `x-ima-cookie:` 前缀或整段请求头：统一取出值，并判断是否包含登录态。
+    function normalizeCookieInput(text) {
+      const raw = String(text || '').trim();
+      if (!raw) return { cookie: '', complete: false };
+      const match = raw.match(/x-ima-cookie["']?\s*[:=]\s*["']?([^\r\n"']{20,})/i);
+      const cookie = (match ? match[1] : raw).trim();
+      return { cookie, complete: /IMA-TOKEN=/.test(cookie) && /IMA-UID=/.test(cookie) };
+    }
+
+    function SetupCard({ connectors, notify, readyName }) {
+      const t = useLocale();
+      const remote = remoteOf();
+      const [boot, setBoot] = React.useState({ loading: true, serverPath: '', clientId: '', bridge: null, manual: null });
+      const [form, setForm] = React.useState({ key: '', path: '', client: '', cookie: '' });
+      const [busy, setBusy] = React.useState('');
+      const [manualOpen, setManualOpen] = React.useState(false);
+      const [loginStarted, setLoginStarted] = React.useState(false);
+      // 自己的连接已经存在时默认只看「已配置」，点「重新配置」才展开空表单。
+      const [reconfig, setReconfig] = React.useState(false);
+      // 保存时缺哪一步就标红哪一步，而不是弹一个笼统的错误。
+      const [blocked, setBlocked] = React.useState('');
+      React.useEffect(() => {
+        let active = true;
+        (async () => {
+          try {
+            const data = await api('/bootstrap');
+            if (!active) return;
+            setBoot({ loading: false, serverPath: data.serverPath || '', clientId: data.clientId || '', bridge: data.bridge || null, manual: data.manual || null });
+            setForm(current => ({ ...current, path: current.path || data.serverPath || '', client: current.client || data.clientId || '' }));
+          } catch { if (active) setBoot({ loading: false, serverPath: '', clientId: '', bridge: null, manual: null }); }
+        })();
+        return () => { active = false; };
+      }, []);
+      const own = connectors.servers.find(server => server.name === OWN_NAME);
+      const foreign = !own && connectors.servers.some(server => isImaName(server.name) || isImaName(server.id));
+      const serverPath = form.path || boot.serverPath;
+      const clientId = form.client || boot.clientId;
+      const bridgeOk = Boolean(boot.bridge && boot.bridge.extensionConnected);
+      // 没装 opencli（或扩展没连上）就走手动模式：打开登录页 + 控制台取 Cookie，不需要装任何东西。
+      const manualMode = !boot.loading && !bridgeOk;
+      const [copied, setCopied] = React.useState(false);
+      const cookieState = normalizeCookieInput(form.cookie);
+      async function copySnippet() {
+        const text = (boot.manual && boot.manual.snippet) || '';
+        if (!text) return;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) await navigator.clipboard.writeText(text);
+          else throw new Error('clipboard unavailable');
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1500);
+        } catch { notify(t('failed'), 'danger'); }
+      }
+      const field = (name, label, secret, placeholder) => h('label', { style: S.field }, label,
+        h('input', { type: secret ? 'password' : 'text', autoComplete: 'off', value: form[name], placeholder: placeholder || '', onChange: event => setForm({ ...form, [name]: event.target.value }), style: S.input }));
+      async function startLogin() {
+        if (busy) return;
+        setBusy('login');
+        try {
+          const data = await api('/authorize/start', { method: 'POST' });
+          if (data.ok) setLoginStarted(true);
+          else notify(data.error || t('failed'), 'danger');
+        } catch (error) { notify((error && error.message) || t('failed'), 'danger'); }
+        finally { setBusy(''); }
+      }
+      async function capture() {
+        if (busy) return;
+        if (manualMode) { setManualOpen(true); notify(t('captureNeedsBridge'), 'danger'); return; }
+        setBusy('capture');
+        try {
+          const data = await api('/authorize/capture', { method: 'POST' });
+          if (data.ok && data.cookie) { setForm({ ...form, cookie: data.cookie }); setBlocked(''); }
+          else notify((data.error || t('failed')) + (data.hint ? ' ' + data.hint : ''), 'danger');
+        } catch (error) { notify((error && error.message) || t('failed'), 'danger'); }
+        finally { setBusy(''); }
+      }
+      async function save(event) {
+        event.preventDefault();
+        if (busy) return;
+        if (!form.key.trim()) { setBlocked('key'); return; }
+        if (!serverPath) { setBlocked('path'); return; }
+        if (!clientId) { setBlocked('client'); return; }
+        const cookieInfo = normalizeCookieInput(form.cookie);
+        if (!cookieInfo.cookie) { setBlocked('cookie'); return; }
+        if (!cookieInfo.complete) { setBlocked('cookie'); notify(t('cookieIncomplete'), 'danger'); return; }
+        setBlocked('');
+        if (!remote || !remote.connectors || !connectors.available || !connectors.revision) { notify(t('failed'), 'danger'); return; }
+        setBusy('save');
+        const env = [['IMA_CLIENT_ID', clientId], ['IMA_API_KEY', form.key.trim()], ['IMA_COOKIE', cookieInfo.cookie]]
+          .filter(([, value]) => value)
+          .map(([key, value]) => ({ key, value, secret: true }));
+        const draft = { name: OWN_NAME, transport: 'stdio', url: '', headers: [], command: 'node', args: [serverPath], env, cwd: '', auth: 'none', token: '', clientId: '', scope: '' };
+        try {
+          const result = await remote.connectors.saveServer(draft, connectors.revision, own ? own.id : undefined);
+          if (result && result.ok === false) { notify(t('failed'), 'danger'); return; }
+        } catch { notify(t('failed'), 'danger'); }
+        finally { setBusy(''); }
+      }
+      // 已经有能用的 IMA 连接时不要在这里再建一条（会多出一条重复连接），只留一句说明。
+      if (readyName && readyName !== OWN_NAME) {
+        return h('div', { style: S.section },
+          h('div', { style: S.sectionHead }, h('span', { style: S.sectionLabel }, t('setup'))),
+          h('div', { style: S.hint }, t('readyNote').replace('{name}', readyName)));
+      }
+      // 分步引导：每步一行，左边序号（做完变 ✓），右边状态胶囊；保存时缺哪步就标红哪步。
+      const stepChip = state => h('span', { style: state === 'done' ? S.chipDone : state === 'doing' ? S.chipDoing : state === 'blocked' ? S.chipBlocked : S.chipTodo },
+        state === 'done' ? t('stDone') : state === 'doing' ? t('stDoing') : state === 'blocked' ? t('stBlocked') : t('stTodo'));
+      const stepRow = (index, state, title, body) => h('div', { style: index === 1 ? S.stepFirst : S.step },
+        h('span', { style: S.stepBadge(state === 'done') }, state === 'done' ? '✓' : String(index)),
+        h('div', { style: S.stepMain },
+          h('div', { style: S.stepHead },
+            h('span', { style: S.stepTitle }, title),
+            h('span', { style: { flex: 1 } }),
+            stepChip(state)),
+          body));
+      // 已经保存过自己的连接：默认只显示「已配置」，不再摆一堆空输入框让人以为没配过。
+      if (own && !reconfig) {
+        return h('div', { style: S.section },
+          h('div', { style: S.sectionHead }, h('span', { style: S.sectionLabel }, t('setup'))),
+          h('div', { style: S.hint }, t('configuredNote').replace('{name}', own.name || OWN_NAME)),
+          stepRow(1, 'done', t('step1'), h('div', { style: S.stepHint }, t('configuredStep1'))),
+          stepRow(2, 'done', t('step2'), h('div', { style: S.stepHint }, t('configuredStep2'))),
+          stepRow(3, 'done', t('step3'), h('div', { style: S.stepHint }, t('configuredStep3'))),
+          stepRow(4, 'done', t('step4'),
+            h('div', null,
+              h('button', { type: 'button', style: S.btn, onClick: () => setReconfig(true) }, t('reconfigure')))));
+      }
+      const step1Ok = Boolean(form.key.trim()) && Boolean(serverPath) && Boolean(clientId);
+      const cookieOk = Boolean(form.cookie.trim());
+      const state1 = step1Ok ? 'done' : (blocked === 'key' || blocked === 'path' || blocked === 'client') ? 'blocked' : 'todo';
+      const state2 = cookieOk ? 'done' : loginStarted ? 'doing' : 'todo';
+      const state3 = cookieOk ? 'done' : busy === 'capture' ? 'doing' : blocked === 'cookie' ? 'blocked' : 'todo';
+      const state4 = own ? 'done' : busy === 'save' ? 'doing' : 'todo';
+      return h('div', { style: S.section },
+        h('div', { style: S.sectionHead }, h('span', { style: S.sectionLabel }, t('setup'))),
+        h('div', { style: S.hint }, t('setupHint')),
+        own ? h('div', { style: S.hint }, t('reconfigureHint')) : null,
+        foreign ? h('div', { style: { ...S.warnBox, ...S.hint } }, t('foreign'))
+          : h('form', { onSubmit: save },
+            stepRow(1, state1, t('step1'),
+              h('div', null,
+                h('label', { style: S.field }, t('key'), h('input', { type: 'password', autoComplete: 'off', value: form.key, placeholder: t('keyHint'), onChange: event => { setForm({ ...form, key: event.target.value }); setBlocked(''); }, style: S.input })),
+                h('div', { style: S.hint },
+                  h('a', { href: IMA_KEY_URL, target: '_blank', rel: 'noreferrer noopener', style: S.link }, t('keyLink')), ' · ',
+                  h('a', { href: IMA_HOME_URL, target: '_blank', rel: 'noreferrer noopener', style: S.link }, t('loginLink'))),
+                // 识别结果回来之前不显示路径和 Client ID，避免用户看到一堆用不上的字段。
+                boot.loading ? null : h('div', null,
+                  boot.serverPath ? h('div', { style: S.hint }, `${t('pathAuto')}：${boot.serverPath}`) : field('path', t('path'), false),
+                  boot.clientId ? h('div', { style: S.hint }, `${t('clientAuto')}：${boot.clientId}`) : field('client', t('client'), true)))),
+            stepRow(2, state2, t('step2'),
+              h('div', null,
+                h('div', { style: S.stepHint }, manualMode ? t('step2Manual') : state2 === 'doing' ? t('step2Doing') : t('step2Hint')),
+                h('div', { style: S.row },
+                  h('span', { style: { ...S.dot, background: bridgeOk ? OK : WARN } }),
+                  h('span', { style: S.grow }, t('bridge')),
+                  h('span', { style: bridgeOk ? S.badgeSoft : S.badgeWarn }, bridgeOk ? t('bridgeOk') : t('bridgeBad'))),
+                bridgeOk ? null : h('div', { style: S.hint }, manualMode ? t('bridgeHintManual') : t('bridgeHint')),
+                manualMode
+                  ? h('a', { href: (boot.manual && boot.manual.loginUrl) || IMA_HOME_URL, target: '_blank', rel: 'noreferrer noopener', style: { ...S.btn, display: 'inline-block', textDecoration: 'none' }, onClick: () => setLoginStarted(true) }, t('loginManual'))
+                  : h('button', { type: 'button', style: S.btn, disabled: Boolean(busy) || boot.loading, onClick: startLogin }, busy === 'login' ? t('refreshing') : t('login')))),
+            stepRow(3, state3, t('step3'),
+              h('div', null,
+                h('div', { style: S.stepHint }, t('step3Hint')),
+                h('div', { style: S.row },
+                  h('button', { type: 'button', style: S.btn, disabled: Boolean(busy) || boot.loading, onClick: capture }, busy === 'capture' ? t('capturing') : t('capture')),
+                  cookieOk ? h('span', { style: S.badgeSoft }, t('captured')) : null),
+                bridgeOk ? null : h('div', { style: S.hint }, t('bridgeHintManual')),
+                h('button', { type: 'button', style: { ...S.disclosure, marginTop: 8 }, onClick: () => setManualOpen(!manualOpen), 'aria-expanded': manualOpen }, manualOpen ? '▾ ' : '▸ ', t('cookieManual')),
+                (manualMode || manualOpen) ? h('div', null,
+                  h('div', { style: S.stepHint }, t('step3Manual')),
+                  (boot.manual && boot.manual.snippet)
+                    ? h('div', null,
+                      h('div', { style: { ...S.hint, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11, lineHeight: 1.5, maxHeight: 140, overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all', padding: 8, borderRadius: 6, background: 'var(--dsw-alias-bg-secondary, rgba(127,127,127,0.08))' } }, boot.manual.snippet),
+                      h('div', { style: S.row },
+                        h('button', { type: 'button', style: S.btn, onClick: copySnippet }, copied ? t('copiedSnippet') : t('copySnippet'))))
+                    : h('div', { style: S.hint }, t('snippetMissing')),
+                  h('label', { style: S.field }, t('cookie'),
+                    h('textarea', { rows: 3, value: form.cookie, onChange: event => { setForm({ ...form, cookie: event.target.value }); setBlocked(''); }, style: S.textarea })),
+                  form.cookie.trim() && !cookieState.complete ? h('div', { style: { ...S.hint, color: BAD } }, t('cookieIncomplete')) : null) : null)),
+            stepRow(4, state4, t('step4'),
+              h('div', null,
+                h('div', { style: S.stepHint }, t('step4Hint')),
+                h('button', { type: 'submit', style: S.btnPrimary, disabled: Boolean(busy) }, busy === 'save' ? t('saving') : own ? t('update') : t('save')),
+                own ? h('button', { type: 'button', style: { ...S.btn, marginLeft: 6 }, disabled: Boolean(busy), onClick: () => setReconfig(false) }, t('cancelReconfigure')) : null,
+                blocked ? h('div', { style: { ...S.hint, marginTop: 6 } }, t('blockedHint')) : null))));
+    }
+
+    // 连接状态 + 连接配置合成一张可折叠卡片：连上了就只留一行摘要。
+    function ConnectionBlock({ connectors, notify, status, onRefresh }) {
+      const t = useLocale();
+      const own = connectors.servers.find(server => server.name === OWN_NAME);
+      const ownOn = Boolean(own && own.state === 'on');
+      const readyName = status.tools && status.tools.ready ? status.tools.ready : '';
+      const healthy = ownOn || Boolean(readyName);
+      const [toggled, setToggled] = React.useState(null);
+      const expanded = toggled === null ? !healthy : toggled;
+      const summary = connectors.loading || status.busy ? '…'
+        : ownOn ? `${own.name} · ${t('rowOn')}`
+          : readyName ? `${readyName} · ${t('toolsReady')}` : t('noRows');
+      return h('div', { style: S.card },
+        h('button', { type: 'button', style: S.cardHead, onClick: () => setToggled(!expanded), 'aria-expanded': expanded },
+          h('span', { style: S.caret }, expanded ? '▾' : '▸'),
+          h('span', null, t('connection')),
+          h('span', { style: S.cardSummary, title: summary }, summary)),
+        expanded ? h('div', null,
+          h(ConnectionCard, { connectors, status, onRefresh }),
+          h(SetupCard, { connectors, notify, readyName })) : null);
+    }
+
+    const GROUPS = [
+      { key: 'own', label: 'kbOwn', color: '#2f6fed' },
+      { key: 'shared', label: 'kbShared', color: '#12a150' },
+      { key: 'subscribed', label: 'kbSubscribed', color: '#d97706' },
+      { key: 'other', label: 'kbOther', color: '#8a8a8a' },
+    ];
+
+    function KnowledgeList({ threadId, notify, refreshTick }) {
+      const t = useLocale();
+      const [state, setState] = React.useState({ loading: true, items: [], error: '' });
+      const [selected, setSelected] = React.useState([]);
+      const [selectionStatus, setSelectionStatus] = React.useState({ threadId: '', state: 'loading' });
+      const [saving, setSaving] = React.useState(false);
+      const [tick, setTick] = React.useState(0);
+      const listOf = data => (Array.isArray(data && data.selections) ? data.selections : (data && data.selection ? [data.selection] : []));
+      React.useEffect(() => {
+        let active = true;
+        setState({ loading: true, items: [], error: '' });
+        (async () => {
+          try {
+            const data = await api('/knowledge-bases');
+            if (!active) return;
+            if (!data.ok) { setState({ loading: false, items: [], error: data.error || translator()('kbError') }); return; }
+            setState({ loading: false, items: Array.isArray(data.items) ? data.items : [], error: '' });
+          } catch (error) {
+            if (active) setState({ loading: false, items: [], error: (error && error.message) || translator()('kbError') });
+          }
+        })();
+        return () => { active = false; };
+      }, [tick, refreshTick]);
+      React.useEffect(() => {
+        let active = true;
+        setSelectionStatus({ threadId, state: 'loading' });
+        if (!threadId) return () => { active = false; };
+        (async () => {
+          try {
+            const data = await api('/selection?threadId=' + encodeURIComponent(threadId));
+            if (!data.ok || data.threadId !== threadId) throw new Error('Selection identity mismatch');
+            if (active) { setSelected(listOf(data)); setSelectionStatus({ threadId, state: 'ready' }); }
+          } catch { if (active) { setSelected([]); setSelectionStatus({ threadId, state: 'error' }); } }
+        })();
+        return () => { active = false; };
+      }, [threadId, tick, refreshTick]);
+      // 只传后端认的字段，id 用面板里的主键（优先 cookie 侧那个）。
+      const selectionOf = item => ({
+        knowledgeBaseId: item.id,
+        askId: item.askId || null,
+        openapiId: item.openapiId || '',
+        title: item.title,
+        kind: item.kind,
+        docs: item.docs,
+        updated: item.updated,
+        creator: item.creator,
+      });
+      // 服务端回来的选中项可能只有 knowledgeBaseId/askId，没有 id；统一取一个可比的键。
+      const idOf = entry => (entry ? (entry.id || entry.knowledgeBaseId || entry.askId || '') : '');
+      const ready = Boolean(threadId) && selectionStatus.threadId === threadId && selectionStatus.state === 'ready';
+      const visibleSelected = ready ? selected : [];
+      const selectedIds = new Set(visibleSelected.map(idOf).filter(Boolean));
+      async function submit(next) {
+        if (saving || !ready) return;
+        const previous = selected;
+        setSaving(true);
+        setSelected(next);
+        try {
+          const data = await api('/selection/set', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ threadId: threadId || '', selections: next }) });
+          if (data.ok && data.threadId === threadId) setSelected(listOf(data));
+          else { setSelected(previous); notify(data.error || t('failed'), 'danger'); }
+        } catch (error) { setSelected(previous); notify((error && error.message) || t('failed'), 'danger'); }
+        finally { setSaving(false); }
+      }
+      const toggle = item => submit(selectedIds.has(item.id) ? selected.filter(entry => idOf(entry) !== item.id) : [...selected, selectionOf(item)]);
+      const setGroup = items => {
+        const ids = new Set(items.map(item => item.id));
+        const rest = selected.filter(entry => !ids.has(idOf(entry)));
+        const allIn = items.every(item => selectedIds.has(item.id));
+        submit(allIn ? rest : [...rest, ...items.filter(item => !selectedIds.has(item.id)).map(selectionOf)]);
+      };
+      const allSelected = state.items.length > 0 && state.items.every(item => selectedIds.has(item.id));
+      const setAll = () => submit(allSelected ? [] : state.items.map(selectionOf));
+      const meta = item => [item.creator, item.docs === null || item.docs === undefined ? '' : `${item.docs} ${t('docs')}`, item.updated].filter(Boolean).join(' · ');
+      const names = visibleSelected.map(entry => entry.title).filter(Boolean);
+      const bannerTitle = !ready ? (selectionStatus.state === 'error' ? t('kbError') : t('kbLoading')) : visibleSelected.length
+        ? `${t('selected')}（${visibleSelected.length}）：${names.length > 4 ? names.slice(0, 4).join('、') + '…' : names.join('、')}`
+        : t('noneTitle');
+      return h('div', { style: S.section },
+        h('div', { style: S.sectionHead },
+          h('span', { style: S.sectionLabel }, t('kb')),
+          h('span', { style: { flex: 1 } }),
+          state.items.length ? h('button', { type: 'button', style: S.linkBtn, disabled: saving || !ready, onClick: setAll }, allSelected ? t('clearAll') : t('selectAll')) : null,
+          refreshButton(t, state.loading, () => setTick(tick + 1))),
+        h('div', { style: S.hint }, t('kbHint')),
+        h('div', { style: visibleSelected.length ? S.bannerOn : S.bannerOff },
+          h('div', { style: S.bannerTitle }, bannerTitle),
+          ready ? h('div', { style: S.bannerHint }, visibleSelected.length ? t('selectedHint') : t('noneHint')) : null,
+          ready && visibleSelected.some(entry => !entry.askId) ? h('div', { style: S.warnBox, role: 'alert' }, t('askIdMissing')) : null),
+        state.loading ? h('div', { style: S.hint }, t('kbLoading'))
+          : state.error ? h('div', { style: { ...S.errorBox, ...S.hint } }, state.error)
+          : state.items.length === 0 ? h('div', { style: S.hint }, t('kbEmpty'))
+          : GROUPS.map((group, index) => {
+            const items = state.items.filter(item => item.kind === group.key);
+            if (items.length === 0) return null;
+            const groupAll = items.every(item => selectedIds.has(item.id));
+            // 第一个板块不画横线，其余板块之间用横线隔开；条目整体挂在竖线下面。
+            return h('div', { key: group.key, style: index === 0 ? S.groupFirst : S.groupBlock },
+              h('div', { style: S.groupHead },
+                h('span', { style: { ...S.groupBar, background: group.color } }),
+                h('span', { style: S.groupLabel }, t(group.label)),
+                h('span', { style: S.groupCount }, String(items.length)),
+                h('span', { style: { flex: 1 } }),
+                h('button', { type: 'button', style: S.linkBtn, disabled: saving || !ready, onClick: () => setGroup(items) }, groupAll ? t('groupClear') : t('groupAll'))),
+              h('div', { style: S.groupBody },
+                items.map(item => {
+                const isOn = selectedIds.has(item.id);
+                // 多选语义：点一行即勾选或取消；右侧是方框勾，不放按钮。
+                return h('div', {
+                  key: item.id,
+                  role: 'checkbox',
+                  'aria-checked': isOn,
+                  title: item.title,
+                  style: isOn ? { ...S.item(true), ...S.itemSelected } : S.item(false),
+                  'aria-disabled': saving || !ready,
+                  onClick: () => { if (!saving && ready) toggle(item); },
+                },
+                  h('div', { style: S.itemMain },
+                    h('div', { style: S.itemTitle }, item.title),
+                    meta(item) ? h('div', { style: S.itemMeta }, meta(item)) : null),
+                  h('span', { style: isOn ? S.checkboxOn : S.checkbox, 'aria-hidden': true }, isOn ? '✓' : null));
+                })));
+          }));
+    }
+
+    // 面板抛错会渲染成空白，所以把失败显式显示出来。
+    function makeBoundary() {
+      const Base = React && typeof React.Component === 'function' ? React.Component : function Base() {};
+      try {
+        return class PanelBoundary extends Base {
+          constructor(props) { super(props); this.state = { error: null }; }
+          static getDerivedStateFromError(error) { return { error }; }
+          render() {
+            if (this.state && this.state.error) {
+              const error = this.state.error;
+              return h('div', { role: 'alert', style: { padding: '16px 12px', color: 'var(--dsw-alias-label-primary,#222)' } },
+                h('div', { style: { fontWeight: 600, marginBottom: 6 } }, translator()('crashed')),
+                h('pre', { style: S.pre }, String((error && (error.stack || error.message)) || error)));
+            }
+            return this.props && this.props.children;
+          }
+        };
+      } catch { return null; }
+    }
+    const PanelBoundary = makeBoundary();
+
+    function PanelIcon({ size }) {
+      return h('svg', { xmlns: 'http://www.w3.org/2000/svg', width: size, height: size, viewBox: '0 0 36 36', 'aria-hidden': 'true', focusable: 'false' },
+        h('path', { d: 'M9 7h14a4 4 0 0 1 4 4v18H12a3 3 0 0 1-3-3V7Z', fill: 'none', stroke: 'currentColor', strokeWidth: 2.5, strokeLinejoin: 'round' }),
+        h('path', { d: 'M12 24h15M14 12h8M14 16h8M14 20h5', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' }));
+    }
+
+    function Panel() {
+      const t = useLocale();
+      const connectors = useConnectors();
+      const threadId = useThreadId();
+      const threadTitle = useThreadTitle(threadId);
+      const version = useVersion();
+      const [toast, setToast] = React.useState(null);
+      const [tick, setTick] = React.useState(0);
+      const status = useImaStatus(tick);
+      const notify = (msg, kind) => { setToast({ msg, kind: kind || 'ok' }); };
+      const body = h('div', { style: S.root },
+        toast ? h('div', { style: { ...S.toast, background: toast.kind === 'danger' ? BAD : OK } }, toast.msg) : null,
+        h('div', { style: S.head },
+          h('span', { style: S.title }, t('title')),
+          version ? h('span', { style: S.versionTag }, 'v' + version) : null,
+          h('span', { style: { flex: 1 } }),
+          refreshButton(t, connectors.loading, () => setTick(tick + 1))),
+        h('div', { style: S.threadLine, title: threadId || '' }, threadId ? `${t('thread')}：${threadTitle || shortId(threadId)}` : t('threadUnknown')),
+        h(ConnectionBlock, { connectors, notify, status, onRefresh: () => setTick(tick + 1) }),
+        h(KnowledgeList, { key: threadId || 'no-conversation', threadId, notify, refreshTick: tick }));
+      return PanelBoundary ? h(PanelBoundary, null, body) : body;
+    }
+    const PanelSafe = () => (PanelBoundary ? h(PanelBoundary, null, h(Panel)) : h(Panel));
+
+    // `ctx.remote.<name>` 是懒解析命名空间，每个点路径都要写进 inject，
+    // 否则一访问就抛 "cannot get property ... without inject"，面板直接空白。
+    return { inject: ['slots', 'locale', 'layout', 'remote', 'remote.connectors', 'sidebarRight'], apply(ctx) {
+      const reg = { inject: ['slots', 'locale', 'layout', 'remote', 'remote.connectors', 'sidebarRight'] };
+      localeService = ctx.locale;
+      clientContext = ctx;
+      try {
+        panelBridge.mounted = () => {
+          const sr = (ctx && ctx.sidebarRight) || (typeof ctx.get === 'function' ? ctx.get('sidebarRight') : null);
+          return sr && sr.mounted ? sr.mounted : null;
+        };
+        reg.mounted = 'ok';
+      } catch (error) { reg.mounted = 'ERR ' + String(error && error.message || error); }
+
+      ctx.effect(() => ctx.locale.register(NS, dictionaries));
+
+      // 右侧栏页签：和 connector-suite 同一套注册方式，跟随当前对话显示。
+      try {
+        ctx.inject(['sidebarRightTabs'], scope => {
+          scope.effect(() => scope.sidebarRightTabs.register({
+            id: TAB_ID, kind: 'ima-guide', title: () => translator()('panel'),
+            guide: [{ id: 'open', order: 91, title: () => translator()('panel') }],
+          }), 'ima-guide.right.type');
+          scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
+            name: 'sidebar.right.pane.tab', key: TAB_ID,
+          }, PanelSafe)), 'ima-guide.right.body');
+        });
+        reg.rightTab = 'ok';
+      } catch (error) { reg.rightTab = 'ERR ' + String(error && error.message || error); }
+
+      try {
+        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, PanelSafe));
+        reg.main = 'ok';
+      } catch (error) { reg.main = 'ERR ' + String(error && error.message || error); }
+
+      try {
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 35, label: () => translator()('panel'), locale: NS }, PanelIcon));
+        reg.panellist = 'ok';
+      } catch (error) { reg.panellist = 'ERR ' + String(error && error.message || error); }
+
+      // 自检：侧栏图标点了要能打开主面板，main 槽里必须有同名 key。
+      try {
+        reg.mainRegistered = ctx.slots.entries('main').some(entry => entry.options && entry.options.key === PANEL_ID);
+      } catch (error) { reg.mainCheck = 'ERR ' + String(error && error.message || error); }
+
+      diag({ apply: reg });
+    } };
+  },
+});
