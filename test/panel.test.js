@@ -28,6 +28,7 @@ let draftPayload = { ok: true, draft: null };
 const draftSaves = [];
 // 保存连接时真正写进连接器行的草稿。
 const saves = [];
+const removals = [];
 const createdSessions = [];
 const openedSessions = [];
 const queuedSessionPrompts = [];
@@ -102,7 +103,11 @@ async function loadPlugin() {
     bind: name => key => (dictionaries[name] && dictionaries[name].zh && dictionaries[name].zh[key]) || key,
   };
   const remote = {
-    connectors: { watchServers() {}, saveServer: async draft => { saves.push(draft); return { ok: true }; } },
+    connectors: {
+      watchServers() {},
+      saveServer: async draft => { saves.push(draft); return { ok: true }; },
+      removeServer: async (id, revision) => { removals.push({ id, revision }); },
+    },
     $stream() {
       return {
         async *[Symbol.asyncIterator]() { yield { value: { available: true, revision: 'revision-1', servers: connectorServers }, accept() {} }; },
@@ -537,6 +542,25 @@ test('an already saved connection shows the configured summary instead of empty 
     assert.equal(descendants(tree).filter(node => node.type === 'input' && node.props.type === 'password').length, 1, 'reconfiguring brings the form back');
     assert.ok(labels.some(label => label.includes('重新配置会覆盖已保存的值')));
     assert.ok(buttonLabels(tree).includes('取消'));
+  } finally {
+    connectorServers = [];
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('unconfigure removes the saved connection for real', async () => {
+  statusPayload = { state: 'tools-visible', ready: 'ima-plugin' };
+  connectorServers = [{ id: 'srv-1', name: 'ima-plugin', state: 'on' }];
+  try {
+    const { views } = await loadPlugin();
+    let tree = await render(views['main'].view);
+    const head = descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接'));
+    head.props.onClick();
+    tree = await render(views['main'].view);
+    const remove = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '解除配置');
+    assert.ok(remove, 'the unconfigure action is offered next to reconfigure');
+    await remove.props.onClick();
+    assert.deepEqual(removals, [{ id: 'srv-1', revision: 'revision-1' }]);
   } finally {
     connectorServers = [];
     statusPayload = { state: 'tools-visible', ready: 'ima' };

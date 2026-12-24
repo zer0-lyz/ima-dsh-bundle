@@ -38,6 +38,7 @@ window.__ModuleLoader__.load({
         aiSetup: '一键 AI 配置', aiSetupBusy: '正在打开配置助手…', aiSetupStarted: '已在新对话中启动 IMA 配置助手。',
         aiSetupPrompt: '请协助我完成 IMA 知识库插件配置。优先使用右侧栏「连接配置」中的本地设置流程；如果需要 API Key、Cookie 或其他凭据，请让我只在插件侧栏的本地表单中输入，绝不要要求我把凭据发到聊天里，也不要把任何凭据写入或转发到对话。请按步骤指导我，只有我确认本地保存后，才检查连接状态；不要假设配置已完成或宣称未验证的结果。',
         draftSave: '保存草稿', draftSaving: '保存草稿中…', draftSaved: '草稿已保存，重开面板会自动填回。',
+        removeSetup: '解除配置', removing: '解除中…', removeSetupDone: '已解除 IMA 连接，之后可以重新配置。',
         stTodo: '未完成', stDoing: '进行中', stDone: '已完成', stBlocked: '还差这一步',
         blockedHint: '先把上面标成「还差这一步」的步骤做完，再保存。',
         key: 'API Key', keyHint: '在 ima.qq.com/agent-interface 申请', keyLink: '打开 IMA 开放平台申请 API Key →', loginLink: '打开 IMA 登录页 →',
@@ -88,6 +89,7 @@ window.__ModuleLoader__.load({
         aiSetup: 'Set up with AI', aiSetupBusy: 'Opening setup assistant…', aiSetupStarted: 'The IMA setup assistant was started in a new conversation.',
         aiSetupPrompt: 'Help me set up the IMA knowledge-base plugin. Prefer the local setup flow in the right sidebar under Connection setup. If an API key, cookie, or other credential is needed, ask me to enter it only in the plugin sidebar’s local form; never ask me to post credentials in chat or write/forward credentials into this conversation. Guide me step by step, and check connection status only after I confirm the local save. Do not assume setup is complete or claim unverified results.',
         draftSave: 'Save draft', draftSaving: 'Saving draft…', draftSaved: 'Draft saved; it will be restored next time.',
+        removeSetup: 'Unconfigure', removing: 'Removing…', removeSetupDone: 'The IMA connection was removed; you can configure it again anytime.',
         stTodo: 'To do', stDoing: 'In progress', stDone: 'Done', stBlocked: 'Still needed',
         blockedHint: 'Finish the steps marked "Still needed" above, then save.',
         key: 'API key', keyHint: 'Request one at ima.qq.com/agent-interface', keyLink: 'Open the IMA open platform to request an API key →', loginLink: 'Open the IMA login page →',
@@ -542,6 +544,16 @@ window.__ModuleLoader__.load({
         } catch { notify(t('failed'), 'danger'); }
         finally { setBusy(''); }
       }
+      // 真正删除 ima-plugin 连接（不只是展开空表单），成功后流会把卡片推回未配置状态。
+      async function removeOwn() {
+        if (busy || !own || !remote || !remote.connectors || !connectors.available || !connectors.revision) { notify(t('failed'), 'danger'); return; }
+        setBusy('remove');
+        try {
+          await remote.connectors.removeServer(own.id, connectors.revision);
+          notify(t('removeSetupDone'), 'success');
+        } catch { notify(t('failed'), 'danger'); }
+        finally { setBusy(''); }
+      }
       // 已经有能用的 IMA 连接时不要在这里再建一条（会多出一条重复连接），只留一句说明。
       if (readyName && readyName !== OWN_NAME) {
         return h('div', { style: S.section },
@@ -569,7 +581,8 @@ window.__ModuleLoader__.load({
           stepRow(3, 'done', t('step3'), h('div', { style: S.stepHint }, t('configuredStep3'))),
           stepRow(4, 'done', t('step4'),
             h('div', null,
-              h('button', { type: 'button', style: S.btn, onClick: () => setReconfig(true) }, t('reconfigure')))));
+              h('button', { type: 'button', style: S.btn, onClick: () => setReconfig(true) }, t('reconfigure')),
+              h('button', { type: 'button', style: { ...S.btn, marginLeft: 6 }, disabled: busy === 'remove', onClick: removeOwn }, busy === 'remove' ? t('removing') : t('removeSetup')))));
       }
       const step1Ok = Boolean(form.key.trim()) && Boolean(serverPath) && Boolean(clientId);
       const cookieOk = Boolean(form.cookie.trim());
