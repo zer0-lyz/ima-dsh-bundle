@@ -52,10 +52,12 @@ export async function saveDraft(input) {
   const draft = sanitizeDraft(input);
   if (!draft) throw new Error('Draft is empty or invalid');
   draft.savedAt = new Date().toISOString();
-  await mkdir(stateDir(), { recursive: true });
+  // Restrict newly created directories without changing permissions on an
+  // existing shared DSH state directory. Windows does not enforce POSIX modes.
+  await mkdir(stateDir(), { recursive: true, mode: 0o700 });
   const temp = `${stateFile()}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
-    await writeFile(temp, JSON.stringify(draft, null, 2) + '\n', 'utf8');
+    await writeFile(temp, JSON.stringify(draft, null, 2) + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     await rename(temp, stateFile());
   } finally {
     await unlink(temp).catch(() => {});

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, stat, chmod, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readDraft, saveDraft, sanitizeDraft } from '../draft.js';
@@ -30,6 +30,28 @@ test('draft save and read round-trip through the state file', async () => {
     await saveDraft({ key: 'sk-next' });
     assert.equal((await readDraft()).key, 'sk-next');
     await assert.rejects(() => saveDraft({}));
+  } finally {
+    if (previous === undefined) delete process.env.IMA_GUIDE_STATE_DIR;
+    else process.env.IMA_GUIDE_STATE_DIR = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('new and replaced drafts have private POSIX permissions', { skip: process.platform === 'win32' }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ima-draft-permissions-'));
+  const previous = process.env.IMA_GUIDE_STATE_DIR;
+  const state = join(dir, 'new-state');
+  process.env.IMA_GUIDE_STATE_DIR = state;
+  try {
+    await saveDraft({ key: 'test-secret' });
+    const file = join(state, 'ima-guide-draft.json');
+    assert.equal((await stat(state)).mode & 0o777, 0o700);
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    await chmod(file, 0o644);
+    await writeFile(file, '{"key":"old"}');
+    await saveDraft({ key: 'new-secret' });
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    assert.equal((await readDraft()).key, 'new-secret');
   } finally {
     if (previous === undefined) delete process.env.IMA_GUIDE_STATE_DIR;
     else process.env.IMA_GUIDE_STATE_DIR = previous;

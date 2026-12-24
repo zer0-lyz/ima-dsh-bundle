@@ -32,6 +32,9 @@ const removals = [];
 const createdSessions = [];
 const openedSessions = [];
 const queuedSessionPrompts = [];
+const browserTabs = [];
+const windowOpens = [];
+let sidebarBrowserAvailable = true;
 
 const json = value => ({ ok: true, status: 200, text: async () => JSON.stringify(value) });
 
@@ -90,8 +93,12 @@ async function loadPlugin() {
     return json({ ok: true });
   };
   vm.runInNewContext(source, {
-    window: { __ModuleLoader__: { load(value) { factory = value.factory; } } },
+    window: {
+      __ModuleLoader__: { load(value) { factory = value.factory; } },
+      open: (url, target, features) => { windowOpens.push({ url, target, features }); return null; },
+    },
     fetch: fetchMock,
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
   });
   const plugin = factory(() => React);
   const dictionaries = {};
@@ -117,7 +124,10 @@ async function loadPlugin() {
   const sidebarRight = {
     // 宿主里 sidebarRight.mounted 本身就是一个可订阅的快照，不是方法。
     mounted: { getSnapshot: () => mountedThread, subscribe: callback => { mountedListener = callback; return () => { mountedListener = null; }; } },
+    // 宿主内置浏览器：openTab('browser', { params: { url } })，与聊天里点链接同一条路。
+    openTab: (kind, options) => { browserTabs.push({ kind, options }); },
   };
+  const sidebarRightTabs = { get: kind => (kind === 'browser' && sidebarBrowserAvailable ? { kind } : undefined) };
   const sessions = {
     async create(options) {
       const id = `created-session-${createdSessions.length + 1}`;
@@ -150,7 +160,7 @@ async function loadPlugin() {
     remote,
     sidebarRight,
     sessions,
-    get: name => (name === 'remote' ? remote : name === 'sidebarRight' ? sidebarRight : name === 'sessions' ? sessions : name === 'uiWorkspace' ? { openSession: id => openedSessions.push(id) } : undefined),
+    get: name => (name === 'remote' ? remote : name === 'sidebarRight' ? sidebarRight : name === 'sidebarRightTabs' ? sidebarRightTabs : name === 'sessions' ? sessions : name === 'uiWorkspace' ? { openSession: id => openedSessions.push(id) } : undefined),
     effect(fn) { fn(); },
     inject(names, fn) {
       if (!names.includes('sidebarRightTabs')) return;
@@ -484,11 +494,11 @@ test('setup form is prefilled from the saved draft and the draft save posts with
   }
 });
 
-test('setup offers the DSH browser flow and save actions without opencli buttons', async () => {
+test('setup does not offer the unverified AI-driven browser import', async () => {
   statusPayload = { state: 'tools-missing', ready: '' };
   const { views } = await loadPlugin();
   const buttons = buttonLabels(await render(views['main'].view));
-  assert.ok(buttons.includes('在 DSH 浏览器中登录并导入'));
+  assert.ok(!buttons.includes('在 DSH 浏览器中登录并导入'));
   assert.ok(!buttons.includes('登录授权'), 'the opencli login button is gone');
   assert.ok(!buttons.includes('完成授权'), 'the opencli capture button is gone');
   assert.ok(buttons.includes('保存连接'));
@@ -597,7 +607,7 @@ test('unconfigure removes the saved connection for real', async () => {
   }
 });
 
-test('without the opencli bridge the DSH browser flow stays primary and manual steps still open', async () => {
+test('without the opencli bridge manual steps are offered', async () => {
   statusPayload = { state: 'tools-missing', ready: '' };
   const previous = bootstrapPayload;
   bootstrapPayload = { ...previous, bridge: { ok: false, extensionConnected: false } };
@@ -605,12 +615,11 @@ test('without the opencli bridge the DSH browser flow stays primary and manual s
     const { views } = await loadPlugin();
     const tree = await render(views['main'].view);
     const buttons = buttonLabels(tree);
-    assert.ok(buttons.includes('在 DSH 浏览器中登录并导入'), 'the DSH browser flow works with or without the bridge');
+    assert.ok(!buttons.includes('在 DSH 浏览器中登录并导入'));
     assert.ok(!buttons.includes('完成授权'), 'the opencli capture button is gone');
     assert.ok(buttons.includes('复制代码'));
     assert.ok(buttons.includes('保存连接'));
-    const labels2 = texts(tree);
-    assert.ok(!labels2.includes('打开 IMA 登录页'), 'login is no longer a plain link to the default browser');
+    assert.ok(!descendants(tree).some(node => node.type === 'a' && String(node.props.href || '').includes('ima.qq.com')), 'setup does not open an external IMA page');
     const labels = texts(tree);
     assert.ok(labels.some(label => label.includes('console-snippet')));
     assert.equal(descendants(tree).filter(node => node.type === 'textarea').length, 1, 'the cookie box is visible right away');
@@ -620,27 +629,47 @@ test('without the opencli bridge the DSH browser flow stays primary and manual s
   }
 });
 
-test('the DSH browser flow button queues a no-echo agent-browser prompt and polls the draft', async () => {
+test('login opens IMA in the host sidebar browser without creating an AI conversation', async () => {
   statusPayload = { state: 'tools-missing', ready: '' };
   const startIndex = createdSessions.length;
-  const promptIndex = queuedSessionPrompts.length;
-  const openedIndex = openedSessions.length;
   try {
     const { views } = await loadPlugin();
     const tree = await render(views['main'].view);
-    const flow = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '在 DSH 浏览器中登录并导入');
-    assert.ok(flow, 'the browser flow button is rendered');
-    await flow.props.onClick();
-    const text = queuedSessionPrompts[promptIndex].parts[0].text;
-    assert.match(text, /bcdp_space/);
-    assert.match(text, /bcdp_wait_for_human/);
-    assert.match(text, /sendBeacon\('http:\/\/127\.0\.0\.1\/api\/ima-guide\/cookie\/import'/);
-    assert.match(text, /不要读取、打印、复制或转发/);
-    assert.doesNotMatch(text, /IMA-TOKEN=t/);
-    assert.equal(createdSessions.length, startIndex + 1);
-    assert.deepEqual(openedSessions.slice(openedIndex), [createdSessions[startIndex].id]);
-    assert.ok(calls.some(item => item.path.includes('/draft')), 'import polling reads the draft right away');
+    assert.ok(!descendants(tree).some(node => node.type === 'a' && String(node.props.href || '').includes('ima.qq.com')));
+    const button = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '在 DSH 内置浏览器中登录');
+    assert.ok(button);
+    const tabStart = browserTabs.length;
+    const callStart = calls.length;
+    await button.props.onClick();
+    assert.equal(browserTabs.length, tabStart + 1, 'exactly one sidebar tab is opened');
+    assert.equal(browserTabs[tabStart].kind, 'browser');
+    const opened = browserTabs[tabStart].options;
+    assert.deepEqual(Object.keys(opened), ['params'], 'only params is passed to the host sidebar browser');
+    assert.equal(opened.params.url, 'https://ima.qq.com/');
+    assert.ok(!calls.slice(callStart).some(item => item.path.includes('/api/bcdp/')), 'the panel never drives the agent CDP browser');
+    assert.equal(windowOpens.length, 0, 'nothing is opened in the system browser');
+    assert.equal(createdSessions.length, startIndex);
   } finally {
+    draftPayload = { ok: true, draft: null };
+  }
+});
+
+test('without the host sidebar browser the login page falls back to the system browser', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const previous = sidebarBrowserAvailable;
+  sidebarBrowserAvailable = false;
+  try {
+    const { views } = await loadPlugin();
+    const tree = await render(views['main'].view);
+    const button = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '在 DSH 内置浏览器中登录');
+    const tabStart = browserTabs.length;
+    const openStart = windowOpens.length;
+    await button.props.onClick();
+    assert.equal(browserTabs.length, tabStart, 'no sidebar tab is opened when the browser tab is unavailable');
+    assert.equal(windowOpens.length, openStart + 1);
+    assert.equal(windowOpens[openStart].url, 'https://ima.qq.com/');
+  } finally {
+    sidebarBrowserAvailable = previous;
     draftPayload = { ok: true, draft: null };
   }
 });

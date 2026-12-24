@@ -15,6 +15,16 @@ function reply(value, status = 200) {
   return new Response(JSON.stringify(value), { status, headers: HEADERS });
 }
 
+// Defense in depth for browser requests. Host authentication remains the
+// authority; these checks do not authenticate arbitrary local HTTP clients.
+function sameOrigin(request) {
+  const origin = request.headers.get('origin');
+  const site = request.headers.get('sec-fetch-site');
+  if (site && site !== 'same-origin' && site !== 'none') return false;
+  if (!origin) return true;
+  try { return origin === new URL(request.url).origin; } catch { return false; }
+}
+
 // 面板顶部显示的版本号只认 package.json，避免在 client.js 里再抄一份导致两边不一致。
 let versionPromise = null;
 function readVersion() {
@@ -158,48 +168,18 @@ export function apply(ctx) {
 
     // 连接配置草稿：填到一半可以先存后台，重开面板自动填回。
     // 同一路径只能注册一次（host 按 exact path 判重），所以写入走单独的 /draft/save。
-    add(`${PREFIX}/draft`, ['GET'], async () => {
+    add(`${PREFIX}/draft`, ['GET'], async request => {
+      if (!sameOrigin(request)) return reply({ ok: false, error: 'Cross-origin request rejected' }, 403);
       try { return reply({ ok: true, draft: await readDraft() }); }
       catch { return reply({ ok: false, error: 'Could not read setup draft' }, 500); }
     });
     add(`${PREFIX}/draft/save`, ['POST'], async request => {
+      if (!sameOrigin(request)) return reply({ ok: false, error: 'Cross-origin request rejected' }, 403);
+      if (!(request.headers.get('content-type') || '').toLowerCase().startsWith('application/json')) return reply({ ok: false, error: 'JSON required' }, 415);
       let body = null;
       try { body = await request.json(); } catch { body = null; }
-      try { return reply({ ok: true, draft: await saveDraft(body) }); }
+      try { await saveDraft(body); return reply({ ok: true }); }
       catch (error) { return reply({ ok: false, error: (error && error.message) || 'Could not save setup draft' }, 400); }
-    });
-
-    // DSH 浏览器流程的落地口：页面脚本用 sendBeacon 把 Cookie 直接发到本机，
-    // 值只在「页面 → 本机面板」之间直达，不经过 AI 或对话上下文。
-    // GET 同路径供 AI 轮询确认导入结果（只回 ready 布尔，不回显 Cookie）。
-    add(`${PREFIX}/cookie/import`, ['POST', 'GET'], async request => {
-      if (request.method === 'GET') {
-        try {
-          const draft = await readDraft();
-          const cookie = (draft && draft.cookie) || '';
-          return reply({ ok: true, ready: /IMA-TOKEN=/.test(cookie) && /IMA-UID=/.test(cookie) });
-        } catch (error) {
-          return reply({ ok: false, ready: false, error: (error && error.message) || 'Could not read setup draft' }, 500);
-        }
-      }
-      let value = '';
-      try {
-        const raw = await request.text();
-        value = String(raw || '').trim();
-        if (value.startsWith('{')) {
-          try { value = String((JSON.parse(value) || {}).cookie || ''); } catch { value = ''; }
-        }
-      } catch { value = ''; }
-      value = value.replace(/^\s*x-ima-cookie\s*:\s*/i, '').trim();
-      if (!/IMA-TOKEN=/.test(value) || !/IMA-UID=/.test(value)) {
-        return reply({ ok: false, error: 'Cookie lacks IMA-TOKEN/IMA-UID' }, 400);
-      }
-      try {
-        const previous = (await readDraft()) || { key: '', path: '', client: '', cookie: '' };
-        return reply({ ok: true, ready: true, draft: await saveDraft({ ...previous, cookie: value }) });
-      } catch (error) {
-        return reply({ ok: false, error: (error && error.message) || 'Could not import cookie' }, 500);
-      }
     });
 
     // 一键配置需要的全部前置信息：server.mjs 路径、Client ID、浏览器桥状态。
