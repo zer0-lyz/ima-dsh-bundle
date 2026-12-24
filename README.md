@@ -16,13 +16,13 @@ DeepSeek Harness 插件：配置 IMA MCP 连接，在侧栏浏览自建、共享
 
 ### 配套技能
 
-仓库包含独立技能 `skills/ima-knowledge-rag/SKILL.md`。技能不会随插件自动安装，可在本仓库目录执行：
+仓库包含独立技能 `skills/ima-knowledge-rag/SKILL.md`。插件启动时会把它注册为运行时技能，装好插件后即可在对话中使用 `ima-knowledge-rag`，无需额外安装。若希望把它落盘到本机 DSH 技能目录（便于离线或在其他环境使用），可在本仓库目录执行：
 
 ```bash
 node scripts/install-skill.mjs
 ```
 
-默认遇到已有技能会跳过；使用 `--force` 会覆盖同名技能，请先确认需要覆盖。安装后可在对话中请求使用 IMA 知识库，也可通过技能菜单选择 `ima-knowledge-rag`。
+默认遇到已有技能会跳过；使用 `--force` 会覆盖同名技能，请先确认需要覆盖。同名运行时技能与已落盘技能并存时，项目/用户目录中的技能优先于运行时注册。
 
 ## 配置与使用
 

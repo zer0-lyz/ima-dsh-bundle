@@ -3,6 +3,7 @@ import { LOGIN_URL, bridgeStatus, captureCookie, detectServerPath, manualSnippet
 import { parseKnowledgeBases } from './knowledge.js';
 import { getSelection, setSelection } from './selection.js';
 import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 
 export const inject = ['tools'];
 
@@ -37,6 +38,29 @@ function textOf(result) {
     .join('\n');
 }
 
+// 随包附带的 skill 直接注册成运行时技能，用户装完插件后 /ima-knowledge-rag 就能直接用，
+// 不再依赖手动跑 scripts/install-skill.mjs（那个脚本保留给想把它落盘到 ~/.dsh/skills 的人）。
+function loadBundledSkill() {
+  try {
+    const text = readFileSync(new URL('./skills/ima-knowledge-rag/SKILL.md', import.meta.url), 'utf8');
+    const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+    if (!match) return null;
+    const meta = {};
+    for (const line of match[1].split(/\r?\n/)) {
+      const item = /^(\w[\w-]*):\s*(.*)$/.exec(line.trim());
+      if (!item) continue;
+      let value = item[2].trim();
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+      meta[item[1]] = value;
+    }
+    const name = typeof meta.name === 'string' ? meta.name.trim() : '';
+    const description = typeof meta.description === 'string' ? meta.description.trim() : '';
+    const content = match[2].trim();
+    if (!name || !description || !content) return null;
+    return { name, description, content };
+  } catch { return null; }
+}
+
 async function callTool(ctx, name, args, signal) {
   let batch;
   try {
@@ -58,6 +82,23 @@ async function callTool(ctx, name, args, signal) {
 }
 
 export function apply(ctx) {
+  ctx.effect(() => {
+    const skills = ctx.get ? ctx.get('skills') : undefined;
+    if (!skills || typeof skills.register !== 'function') return () => {};
+    const skill = loadBundledSkill();
+    if (!skill) {
+      if (ctx.logger && typeof ctx.logger.warn === 'function') ctx.logger.warn('ima-dsh-guide: bundled skill file missing or invalid; run scripts/install-skill.mjs instead');
+      return () => {};
+    }
+    try {
+      return skills.register({ name: skill.name, description: skill.description, content: skill.content, source: 'bundled' });
+    } catch (error) {
+      // 同层已有同名运行时技能（先到先得）或名称被占用时让位，不阻塞插件其余功能。
+      if (ctx.logger && typeof ctx.logger.warn === 'function') ctx.logger.warn(`ima-dsh-guide: could not register bundled skill: ${(error && error.message) || error}`);
+      return () => {};
+    }
+  });
+
   ctx.effect(() => ctx.tools.register({
     name: 'ima_dsh_status',
     description: 'Check whether the IMA knowledge-base tools are visible in the current session. Visibility does not prove connection, authentication or access.',

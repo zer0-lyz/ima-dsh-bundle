@@ -35,6 +35,8 @@ window.__ModuleLoader__.load({
         step2Doing: '登录页已在 Chrome 打开，没看到就切到 Chrome 窗口；登录完成后点第 3 步的「完成授权」。',
         step3Hint: '点「完成授权」，插件会到 IMA 页面里把 x-ima-cookie 抓回来；抓不到时在那个页面里随便点一下再试，也可以手动填。',
         step4Hint: '前 3 步都完成后保存，插件会新建一条名为 ima-plugin 的连接。',
+        aiSetup: '一键 AI 配置', aiSetupBusy: '正在打开配置助手…', aiSetupStarted: '已在新对话中启动 IMA 配置助手。',
+        aiSetupPrompt: '请协助我完成 IMA 知识库插件配置。优先使用右侧栏「连接配置」中的本地设置流程；如果需要 API Key、Cookie 或其他凭据，请让我只在插件侧栏的本地表单中输入，绝不要要求我把凭据发到聊天里，也不要把任何凭据写入或转发到对话。请按步骤指导我，只有我确认本地保存后，才检查连接状态；不要假设配置已完成或宣称未验证的结果。',
         stTodo: '未完成', stDoing: '进行中', stDone: '已完成', stBlocked: '还差这一步',
         blockedHint: '先把上面标成「还差这一步」的步骤做完，再保存。',
         key: 'API Key', keyHint: '在 ima.qq.com/agent-interface 申请', keyLink: '打开 IMA 开放平台申请 API Key →', loginLink: '打开 IMA 登录页 →',
@@ -82,6 +84,8 @@ window.__ModuleLoader__.load({
         step2Doing: 'The login page is open in Chrome — switch to that window if needed. Finish signing in, then click "Finish authorization" in step 3.',
         step3Hint: '"Finish authorization" reads x-ima-cookie from the IMA page itself; if it misses, click around on that page and retry, or paste it manually.',
         step4Hint: 'Save after the first three steps; the plugin creates a connection named ima-plugin.',
+        aiSetup: 'Set up with AI', aiSetupBusy: 'Opening setup assistant…', aiSetupStarted: 'The IMA setup assistant was started in a new conversation.',
+        aiSetupPrompt: 'Help me set up the IMA knowledge-base plugin. Prefer the local setup flow in the right sidebar under Connection setup. If an API key, cookie, or other credential is needed, ask me to enter it only in the plugin sidebar’s local form; never ask me to post credentials in chat or write/forward credentials into this conversation. Guide me step by step, and check connection status only after I confirm the local save. Do not assume setup is complete or claim unverified results.',
         stTodo: 'To do', stDoing: 'In progress', stDone: 'Done', stBlocked: 'Still needed',
         blockedHint: 'Finish the steps marked "Still needed" above, then save.',
         key: 'API key', keyHint: 'Request one at ima.qq.com/agent-interface', keyLink: 'Open the IMA open platform to request an API key →', loginLink: 'Open the IMA login page →',
@@ -400,12 +404,39 @@ window.__ModuleLoader__.load({
       const [boot, setBoot] = React.useState({ loading: true, serverPath: '', clientId: '', bridge: null, manual: null });
       const [form, setForm] = React.useState({ key: '', path: '', client: '', cookie: '' });
       const [busy, setBusy] = React.useState('');
+      const [aiBusy, setAiBusy] = React.useState(false);
       const [manualOpen, setManualOpen] = React.useState(false);
       const [loginStarted, setLoginStarted] = React.useState(false);
       // 自己的连接已经存在时默认只看「已配置」，点「重新配置」才展开空表单。
       const [reconfig, setReconfig] = React.useState(false);
       // 保存时缺哪一步就标红哪一步，而不是弹一个笼统的错误。
       const [blocked, setBlocked] = React.useState('');
+      const startAiSetup = async () => {
+        if (aiBusy) return;
+        setAiBusy(true);
+        try {
+          const sessions = clientContext && clientContext.get('sessions');
+          const uiWorkspace = clientContext && clientContext.get('uiWorkspace');
+          if (!sessions || typeof sessions.create !== 'function' || typeof sessions.using !== 'function' || !uiWorkspace || typeof uiWorkspace.openSession !== 'function') {
+            throw new Error(t('failed'));
+          }
+          const sessionId = await sessions.create({});
+          const submitted = await sessions.using(sessionId, { source: 'controllerOperation' }, async reference => {
+            await reference.ready;
+            return reference.binding.session.prompt([{ type: 'text', text: t('aiSetupPrompt') }], 'queue');
+          });
+          if (submitted && submitted.ok === false) throw new Error(t('failed'));
+          uiWorkspace.openSession(sessionId);
+          notify(t('aiSetupStarted'), 'success');
+        } catch (error) {
+          notify((error && error.message) || t('failed'), 'danger');
+        } finally {
+          setAiBusy(false);
+        }
+      };
+      const aiSetupButton = () => h('button', {
+        type: 'button', style: aiBusy ? S.btn : S.btnPrimary, disabled: aiBusy, onClick: startAiSetup,
+      }, aiBusy ? t('aiSetupBusy') : t('aiSetup'));
       React.useEffect(() => {
         let active = true;
         (async () => {
@@ -485,7 +516,7 @@ window.__ModuleLoader__.load({
       // 已经有能用的 IMA 连接时不要在这里再建一条（会多出一条重复连接），只留一句说明。
       if (readyName && readyName !== OWN_NAME) {
         return h('div', { style: S.section },
-          h('div', { style: S.sectionHead }, h('span', { style: S.sectionLabel }, t('setup'))),
+          h('div', { style: S.sectionHead }, h('span', { style: S.sectionLabel }, t('setup')), aiSetupButton()),
           h('div', { style: S.hint }, t('readyNote').replace('{name}', readyName)));
       }
       // 分步引导：每步一行，左边序号（做完变 ✓），右边状态胶囊；保存时缺哪步就标红哪步。
@@ -518,7 +549,7 @@ window.__ModuleLoader__.load({
       const state3 = cookieOk ? 'done' : busy === 'capture' ? 'doing' : blocked === 'cookie' ? 'blocked' : 'todo';
       const state4 = own ? 'done' : busy === 'save' ? 'doing' : 'todo';
       return h('div', { style: S.section },
-        h('div', { style: S.sectionHead }, h('span', { style: S.sectionLabel }, t('setup'))),
+        h('div', { style: S.sectionHead }, h('span', { style: S.sectionLabel }, t('setup')), aiSetupButton()),
         h('div', { style: S.hint }, t('setupHint')),
         own ? h('div', { style: S.hint }, t('reconfigureHint')) : null,
         foreign ? h('div', { style: { ...S.warnBox, ...S.hint } }, t('foreign'))

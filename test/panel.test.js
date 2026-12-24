@@ -25,6 +25,9 @@ let bootstrapPayload = {
 };
 // 保存连接时真正写进连接器行的草稿。
 const saves = [];
+const createdSessions = [];
+const openedSessions = [];
+const queuedSessionPrompts = [];
 
 const json = value => ({ ok: true, status: 200, text: async () => JSON.stringify(value) });
 
@@ -101,6 +104,20 @@ async function loadPlugin() {
     mounted: { getSnapshot: () => mountedThread, subscribe: callback => { mountedListener = callback; return () => { mountedListener = null; }; } },
   };
   const sessions = {
+    async create(options) {
+      const id = `created-session-${createdSessions.length + 1}`;
+      createdSessions.push({ id, options });
+      return id;
+    },
+    async using(id, options, operation) {
+      return operation({
+        ready: Promise.resolve(),
+        binding: { session: { prompt: async (parts, mode) => {
+          queuedSessionPrompts.push({ id, parts, mode });
+          return { ok: true, value: { accepted: true } };
+        } } },
+      });
+    },
     binding(id) {
       return {
         sessionId: id,
@@ -118,7 +135,7 @@ async function loadPlugin() {
     remote,
     sidebarRight,
     sessions,
-    get: name => (name === 'remote' ? remote : name === 'sidebarRight' ? sidebarRight : name === 'sessions' ? sessions : undefined),
+    get: name => (name === 'remote' ? remote : name === 'sidebarRight' ? sidebarRight : name === 'sessions' ? sessions : name === 'uiWorkspace' ? { openSession: id => openedSessions.push(id) } : undefined),
     effect(fn) { fn(); },
     inject(names, fn) {
       if (!names.includes('sidebarRightTabs')) return;
@@ -372,6 +389,24 @@ test('setup asks only for the API key while path and client id are being detecte
   const inputs = descendants(await render(views['main'].view)).filter(node => node.type === 'input');
   assert.equal(inputs.length, 1);
   assert.equal(inputs[0].props.type, 'password');
+});
+
+test('one-click setup starts a fresh conversation with a non-secret prompt', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const startIndex = createdSessions.length;
+  const promptIndex = queuedSessionPrompts.length;
+  const openedIndex = openedSessions.length;
+  const { views } = await loadPlugin();
+  const tree = await render(views['main'].view);
+  const button = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '一键 AI 配置');
+  assert.ok(button, 'the one-click setup CTA is visible when not configured');
+  await button.props.onClick();
+  assert.equal(createdSessions.length, startIndex + 1);
+  assert.equal(queuedSessionPrompts.length, promptIndex + 1);
+  assert.equal(queuedSessionPrompts[promptIndex].mode, 'queue');
+  assert.match(queuedSessionPrompts[promptIndex].parts[0].text, /不要.*凭据.*聊天/);
+  assert.doesNotMatch(queuedSessionPrompts[promptIndex].parts[0].text, /sk-test|IMA-TOKEN=/);
+  assert.deepEqual(openedSessions.slice(openedIndex), [createdSessions[startIndex].id]);
 });
 
 test('setup offers authorize, capture and save actions', async () => {
