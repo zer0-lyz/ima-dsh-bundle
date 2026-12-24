@@ -37,6 +37,10 @@ window.__ModuleLoader__.load({
         step4Hint: '前 3 步都完成后保存，插件会新建一条名为 ima-plugin 的连接。',
         aiSetup: '一键 AI 配置', aiSetupBusy: '正在打开配置助手…', aiSetupStarted: '已在新对话中启动 IMA 配置助手。',
         aiSetupPrompt: '请协助我完成 IMA 知识库插件配置。优先使用右侧栏「连接配置」中的本地设置流程；如果需要 API Key、Cookie 或其他凭据，请让我只在插件侧栏的本地表单中输入，绝不要要求我把凭据发到聊天里，也不要把任何凭据写入或转发到对话。请按步骤指导我，只有我确认本地保存后，才检查连接状态；不要假设配置已完成或宣称未验证的结果。',
+        aiAssist: 'AI 辅助配置', aiAssistBusy: '正在打开配置助手…',
+        aiProgress: '当前配置进度（仅供 AI 参考，不含任何凭据）：',
+        aiStuck3: '用户卡在第 3 步「抓取 Cookie」：浏览器桥未连接时自动抓取不可用。请直接带用户走手动流程：先打开 IMA 登录页并登录；然后在 IMA 页面按 F12 → Console 粘贴下面这段脚本并回车；脚本会把完整 Cookie 复制到剪贴板；最后让用户把 Cookie 粘贴到插件侧栏第 3 步的输入框并保存。Cookie 是凭据，只能进插件本地表单，绝不能发到这个对话里。',
+        aiSnippetHeading: '第 3 步的控制台脚本（不含凭据，可原样给用户）：',
         draftSave: '保存草稿', draftSaving: '保存草稿中…', draftSaved: '草稿已保存，重开面板会自动填回。',
         removeSetup: '解除配置', removing: '解除中…', removeSetupDone: '已解除 IMA 连接，之后可以重新配置。',
         stTodo: '未完成', stDoing: '进行中', stDone: '已完成', stBlocked: '还差这一步',
@@ -88,6 +92,10 @@ window.__ModuleLoader__.load({
         step4Hint: 'Save after the first three steps; the plugin creates a connection named ima-plugin.',
         aiSetup: 'Set up with AI', aiSetupBusy: 'Opening setup assistant…', aiSetupStarted: 'The IMA setup assistant was started in a new conversation.',
         aiSetupPrompt: 'Help me set up the IMA knowledge-base plugin. Prefer the local setup flow in the right sidebar under Connection setup. If an API key, cookie, or other credential is needed, ask me to enter it only in the plugin sidebar’s local form; never ask me to post credentials in chat or write/forward credentials into this conversation. Guide me step by step, and check connection status only after I confirm the local save. Do not assume setup is complete or claim unverified results.',
+        aiAssist: 'AI assist', aiAssistBusy: 'Opening setup assistant…',
+        aiProgress: 'Current setup progress (for the AI only; contains no credentials):',
+        aiStuck3: 'The user is stuck on step 3 (capturing the cookie): automatic capture is unavailable because the browser bridge is not connected. Walk them through the manual flow: open the IMA login page and sign in; press F12 → Console on the IMA page, paste the snippet below and press Enter; the snippet copies the full cookie to the clipboard; then have the user paste the cookie into step 3’s box in the plugin sidebar and save. The cookie is a credential: it only goes into the plugin’s local form, never into this conversation.',
+        aiSnippetHeading: 'Console snippet for step 3 (no credentials; hand it to the user as-is):',
         draftSave: 'Save draft', draftSaving: 'Saving draft…', draftSaved: 'Draft saved; it will be restored next time.',
         removeSetup: 'Unconfigure', removing: 'Removing…', removeSetupDone: 'The IMA connection was removed; you can configure it again anytime.',
         stTodo: 'To do', stDoing: 'In progress', stDone: 'Done', stBlocked: 'Still needed',
@@ -402,6 +410,27 @@ window.__ModuleLoader__.load({
       return { cookie, complete: /IMA-TOKEN=/.test(cookie) && /IMA-UID=/.test(cookie) };
     }
 
+    // AI 提示词按当前进度拼：只带布尔状态和安全的控制台脚本；API Key / Cookie 的值永远不进对话。
+    // 草稿存在 ~/.dsh 本地且全局共享，所以新对话打开面板时进度不会丢；丢的只是「AI 不知道做到哪了」，这里补上。
+    function buildAiSetupPrompt({ t, form, boot, loginStarted, bridgeOk }) {
+      const cookie = normalizeCookieInput(form.cookie);
+      const lines = [
+        t('aiProgress'),
+        `${t('step1')}：${form.key.trim() ? t('stDone') : t('stTodo')}`,
+        `${t('path')}：${boot.serverPath ? t('pathAuto') : t('stTodo')}`,
+        `${t('client')}：${boot.clientId ? t('clientAuto') : t('stTodo')}`,
+        `${t('step2')}：${loginStarted ? t('loginDone') : t('stTodo')}`,
+        `${t('bridge')}：${bridgeOk ? t('bridgeOk') : t('bridgeBad')}`,
+        `${t('step3')}：${cookie.complete ? t('stDone') : cookie.cookie ? t('cookieIncomplete') : t('stTodo')}`,
+      ];
+      let prompt = `${t('aiSetupPrompt')}\n\n${lines.join('\n')}`;
+      const snippet = boot.manual && boot.manual.snippet;
+      if ((!bridgeOk || !cookie.complete) && snippet) {
+        prompt += `\n\n${t('aiStuck3')}\n\n${t('aiSnippetHeading')}\n\`\`\`js\n${snippet}\n\`\`\``;
+      }
+      return prompt;
+    }
+
     function SetupCard({ connectors, notify, readyName }) {
       const t = useLocale();
       const remote = remoteOf();
@@ -428,7 +457,8 @@ window.__ModuleLoader__.load({
           const sessionId = await sessions.create({});
           const submitted = await sessions.using(sessionId, { source: 'controllerOperation' }, async reference => {
             await reference.ready;
-            return reference.binding.session.prompt([{ type: 'text', text: t('aiSetupPrompt') }], 'queue');
+            const prompt = buildAiSetupPrompt({ t, form, boot, loginStarted, bridgeOk: Boolean(boot.bridge && boot.bridge.extensionConnected) });
+            return reference.binding.session.prompt([{ type: 'text', text: prompt }], 'queue');
           });
           if (submitted && submitted.ok === false) throw new Error(t('failed'));
           uiWorkspace.openSession(sessionId);
@@ -442,6 +472,10 @@ window.__ModuleLoader__.load({
       const aiSetupButton = () => h('button', {
         type: 'button', style: aiBusy ? S.btn : S.btnPrimary, disabled: aiBusy, onClick: startAiSetup,
       }, aiBusy ? t('aiSetupBusy') : t('aiSetup'));
+      // 卡住的那一步旁边也给一个 AI 入口；和顶部按钮走同一条通道，提示词里带当前进度。
+      const aiAssistButton = () => h('button', {
+        type: 'button', style: { ...S.btn, marginLeft: 6 }, disabled: aiBusy, onClick: startAiSetup,
+      }, aiBusy ? t('aiAssistBusy') : t('aiAssist'));
       // 草稿按钮：不做四步校验，随时把填到一半的内容记到本地后台，重开面板自动填回。
       async function persistDraft() {
         if (draftBusy) return;
@@ -616,6 +650,7 @@ window.__ModuleLoader__.load({
                   h('span', { style: S.grow }, t('bridge')),
                   h('span', { style: bridgeOk ? S.badgeSoft : S.badgeWarn }, bridgeOk ? t('bridgeOk') : t('bridgeBad'))),
                 bridgeOk ? null : h('div', { style: S.hint }, manualMode ? t('bridgeHintManual') : t('bridgeHint')),
+                bridgeOk ? null : h('div', { style: { ...S.row, marginTop: 4 } }, aiAssistButton()),
                 manualMode
                   ? h('a', { href: (boot.manual && boot.manual.loginUrl) || IMA_HOME_URL, target: '_blank', rel: 'noreferrer noopener', style: { ...S.btn, display: 'inline-block', textDecoration: 'none' }, onClick: () => setLoginStarted(true) }, t('loginManual'))
                   : h('button', { type: 'button', style: S.btn, disabled: Boolean(busy) || boot.loading, onClick: startLogin }, busy === 'login' ? t('refreshing') : t('login')))),
@@ -626,6 +661,7 @@ window.__ModuleLoader__.load({
                   h('button', { type: 'button', style: S.btn, disabled: Boolean(busy) || boot.loading, onClick: capture }, busy === 'capture' ? t('capturing') : t('capture')),
                   cookieOk ? h('span', { style: S.badgeSoft }, t('captured')) : null),
                 bridgeOk ? null : h('div', { style: S.hint }, t('bridgeHintManual')),
+                cookieOk ? null : h('div', { style: { ...S.row, marginTop: 4 } }, aiAssistButton()),
                 h('button', { type: 'button', style: { ...S.disclosure, marginTop: 8 }, onClick: () => setManualOpen(!manualOpen), 'aria-expanded': manualOpen }, manualOpen ? '▾ ' : '▸ ', t('cookieManual')),
                 (manualMode || manualOpen) ? h('div', null,
                   h('div', { style: S.stepHint }, t('step3Manual')),

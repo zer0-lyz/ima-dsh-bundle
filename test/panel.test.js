@@ -423,6 +423,36 @@ test('one-click setup starts a fresh conversation with a non-secret prompt', asy
   assert.deepEqual(openedSessions.slice(openedIndex), [createdSessions[startIndex].id]);
 });
 
+test('per-step AI assist buttons queue a progress-aware non-secret prompt', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const previousBootstrap = bootstrapPayload;
+  const previousDraft = draftPayload;
+  bootstrapPayload = { ...previousBootstrap, bridge: { ok: false, extensionConnected: false } };
+  draftPayload = { ok: true, draft: { key: 'sk-draft', path: '', client: '', cookie: '' } };
+  const openedIndex = openedSessions.length;
+  try {
+    const startIndex = createdSessions.length;
+    const promptIndex = queuedSessionPrompts.length;
+    const { views } = await loadPlugin();
+    const tree = await render(views['main'].view);
+    const labels = buttonLabels(tree);
+    assert.equal(labels.filter(label => label === 'AI 辅助配置').length, 2, 'step 2 and step 3 both offer AI assist while the bridge is down');
+    const assist = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === 'AI 辅助配置');
+    await assist.props.onClick();
+    const text = queuedSessionPrompts[promptIndex].parts[0].text;
+    assert.match(text, /当前配置进度/);
+    assert.match(text, /浏览器桥：未连接/);
+    assert.match(text, /第 3 步的控制台脚本/);
+    assert.match(text, /console-snippet/);
+    assert.doesNotMatch(text, /sk-draft|IMA-TOKEN=/);
+    assert.equal(createdSessions.length, startIndex + 1);
+    assert.deepEqual(openedSessions.slice(openedIndex), [createdSessions[startIndex].id]);
+  } finally {
+    bootstrapPayload = previousBootstrap;
+    draftPayload = previousDraft;
+  }
+});
+
 test('setup form is prefilled from the saved draft and the draft save posts without validation', async () => {
   statusPayload = { state: 'tools-missing', ready: '' };
   draftPayload = { ok: true, draft: { key: 'sk-draft', path: '/tmp/draft-server.mjs', client: '', cookie: 'IMA-TOKEN=t; IMA-UID=u; IMA-REFRESH-TOKEN=r' } };
