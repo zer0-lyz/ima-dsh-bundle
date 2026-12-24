@@ -78,14 +78,12 @@ async function loadPlugin() {
     }
     if (path.includes('/selection')) return json({ ok: true, selections: [], selection: null, threadId: 'thread-abc', source: 'none' });
     if (path.includes('/bootstrap')) return json(bootstrapPayload);
-    if (path.includes('/draft')) {
-      if (options && options.method === 'POST') {
-        const body = options && options.body ? JSON.parse(options.body) : {};
-        draftSaves.push(body);
-        return json({ ok: true, draft: body });
-      }
-      return json(draftPayload);
+    if (path.includes('/draft/save')) {
+      const body = options && options.body ? JSON.parse(options.body) : {};
+      draftSaves.push(body);
+      return json({ ok: true, draft: body });
     }
+    if (path.includes('/draft')) return json(draftPayload);
     if (path.includes('/version')) return json({ ok: true, version: '0.1.0' });
     if (path.includes('/status')) return json({ ok: true, status: statusPayload });
     return json({ ok: true });

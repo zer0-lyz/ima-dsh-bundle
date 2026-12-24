@@ -157,11 +157,12 @@ export function apply(ctx) {
     add(`${PREFIX}/version`, ['GET'], async () => reply({ ok: true, version: await readVersion() }));
 
     // 连接配置草稿：填到一半可以先存后台，重开面板自动填回。
+    // 同一路径只能注册一次（host 按 exact path 判重），所以写入走单独的 /draft/save。
     add(`${PREFIX}/draft`, ['GET'], async () => {
       try { return reply({ ok: true, draft: await readDraft() }); }
       catch { return reply({ ok: false, error: 'Could not read setup draft' }, 500); }
     });
-    add(`${PREFIX}/draft`, ['POST'], async request => {
+    add(`${PREFIX}/draft/save`, ['POST'], async request => {
       let body = null;
       try { body = await request.json(); } catch { body = null; }
       try { return reply({ ok: true, draft: await saveDraft(body) }); }

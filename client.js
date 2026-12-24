@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
         stTodo: '未完成', stDoing: '进行中', stDone: '已完成', stBlocked: '还差这一步',
         blockedHint: '先把上面标成「还差这一步」的步骤做完，再保存。',
         key: 'API Key', keyHint: '在 ima.qq.com/agent-interface 申请', keyLink: '打开 IMA 开放平台申请 API Key →', loginLink: '打开 IMA 登录页 →',
-        path: 'server.mjs 路径', pathAuto: '已自动识别', client: 'Client ID', clientAuto: '已自动读取',
+        path: 'server.mjs 路径', pathHint: 'server.mjs 是本插件配套的本地 IMA 桥接服务脚本，不是 IMA 官方页面上能复制的参数（那里只有 API Key / Client ID）；自动定位失败时请填它的完整路径。', pathAuto: '已自动识别', client: 'Client ID', clientAuto: '已自动读取',
         bridge: '浏览器桥', bridgeOk: '已连接', bridgeBad: '未连接', bridgeHint: '自动抓取授权需要 opencli 浏览器扩展；未连接时可展开下方「手动填入 Cookie」。',
         login: '登录授权', loginDone: '已打开登录页', capture: '完成授权', capturing: '正在抓取…', captured: '已拿到授权',
         cookie: 'x-ima-cookie', cookieManual: '手动填入 Cookie', cookieHint: '浏览器登录 IMA 后，F12 → Network → 发一条消息 → 复制 /cgi-bin/assistant/qa 请求头里的 x-ima-cookie；里面必须带 IMA-TOKEN、IMA-UID、IMA-REFRESH-TOKEN，否则服务端会报登录过期。',
@@ -93,7 +93,7 @@ window.__ModuleLoader__.load({
         stTodo: 'To do', stDoing: 'In progress', stDone: 'Done', stBlocked: 'Still needed',
         blockedHint: 'Finish the steps marked "Still needed" above, then save.',
         key: 'API key', keyHint: 'Request one at ima.qq.com/agent-interface', keyLink: 'Open the IMA open platform to request an API key →', loginLink: 'Open the IMA login page →',
-        path: 'server.mjs path', pathAuto: 'auto-detected', client: 'Client ID', clientAuto: 'auto-read',
+        path: 'server.mjs path', pathHint: 'server.mjs is the local IMA bridge script bundled with this plugin — it is not a parameter you can copy from the IMA site (that page only gives an API key / Client ID). If auto-detection fails, enter its full path.', pathAuto: 'auto-detected', client: 'Client ID', clientAuto: 'auto-read',
         bridge: 'Browser bridge', bridgeOk: 'connected', bridgeBad: 'not connected', bridgeHint: 'Automatic capture needs the opencli browser extension; without it, expand "Paste cookie manually" below.',
         login: 'Authorize', loginDone: 'Login page opened', capture: 'Finish authorization', capturing: 'Capturing…', captured: 'Authorized',
         cookie: 'x-ima-cookie', cookieManual: 'Paste cookie manually', cookieHint: 'After signing in to IMA: F12 → Network → send a message → copy the x-ima-cookie request header of /cgi-bin/assistant/qa; it must contain IMA-TOKEN, IMA-UID and IMA-REFRESH-TOKEN, otherwise the server reports an expired login.',
@@ -447,7 +447,7 @@ window.__ModuleLoader__.load({
         if (draftBusy) return;
         setDraftBusy(true);
         try {
-          const result = await api('/draft', {
+          const result = await api('/draft/save', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ key: form.key, path: form.path || serverPath, client: form.client || clientId, cookie: form.cookie }),
@@ -605,7 +605,7 @@ window.__ModuleLoader__.load({
                 // 识别结果回来之前不显示路径和 Client ID，避免用户看到一堆用不上的字段。
                 // 自动识别提示展示实际生效值（草稿里改过的路径/Client ID 优先于引导探测值）。
                 boot.loading ? null : h('div', null,
-                  serverPath ? h('div', { style: S.hint }, `${t('pathAuto')}：${serverPath}`) : field('path', t('path'), false),
+                  serverPath ? h('div', { style: S.hint }, `${t('pathAuto')}：${serverPath}`) : h('div', null, field('path', t('path'), false), h('div', { style: S.hint }, t('pathHint'))),
                   clientId ? h('div', { style: S.hint }, `${t('clientAuto')}：${clientId}`) : field('client', t('client'), true),
                   draftButton()))),
             stepRow(2, state2, t('step2'),
