@@ -6,9 +6,12 @@ import { execFile } from 'node:child_process';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SESSION = 'ima-auth';
 export const LOGIN_URL = 'https://ima.qq.com/';
+// 随插件包一起发布的 IMA 桥接服务，装完即用，不需要用户自己找 server.mjs。
+export const BUNDLED_SERVER_PATH = fileURLToPath(new URL('./bridge/server.mjs', import.meta.url));
 
 /** opencli 可能不在 Electron 主进程的 PATH 里，按常见安装位置找一遍。 */
 export function opencliCandidates(home = os.homedir()) {
@@ -362,10 +365,11 @@ async function looksLikeImaServer(file) {
   } catch { return false; }
 }
 
-/** 自动定位本机已有的 IMA MCP server.mjs，用户不用手填路径。 */
+/** 定位 IMA MCP server.mjs：环境变量显式指定 > 插件自带的桥接 > 本机已安装的副本。 */
 export async function detectServerPath(home = os.homedir()) {
   const candidates = [];
   if (process.env.IMA_SERVER_PATH) candidates.push(process.env.IMA_SERVER_PATH);
+  candidates.push(BUNDLED_SERVER_PATH);
   candidates.push(
     path.join(home, 'Projects', 'ima-mcp-server', 'server.mjs'),
     path.join(home, 'ima-mcp-server', 'server.mjs'),

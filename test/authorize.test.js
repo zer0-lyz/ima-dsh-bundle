@@ -2,7 +2,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { LOGIN_URL, assembleCookie, extractCookie, manualSnippet, opencliCandidates } from '../authorize.js';
+import { BUNDLED_SERVER_PATH, LOGIN_URL, assembleCookie, detectServerPath, extractCookie, manualSnippet, opencliCandidates } from '../authorize.js';
+import { existsSync } from 'node:fs';
+
+test('the plugin ships an IMA bridge and prefers it over local copies', async () => {
+  const saved = process.env.IMA_SERVER_PATH;
+  delete process.env.IMA_SERVER_PATH;
+  try {
+    assert.ok(existsSync(BUNDLED_SERVER_PATH));
+    assert.equal(await detectServerPath('/nonexistent-home-for-test'), BUNDLED_SERVER_PATH);
+  } finally {
+    if (saved !== undefined) process.env.IMA_SERVER_PATH = saved;
+  }
+});
 
 test('reads the cookie from a JSON shaped request preview', () => {
   const text = JSON.stringify({ entries: [{ url: 'https://ima.qq.com/cgi-bin/assistant/qa', headers: { 'x-ima-cookie': 'IMA-BKN=abc123; IMA-TOKEN=xyz' } }] });
