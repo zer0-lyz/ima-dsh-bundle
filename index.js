@@ -2,6 +2,7 @@ import { getImaToolStatus } from './status.js';
 import { LOGIN_URL, bridgeStatus, captureCookie, detectServerPath, manualSnippet, openLogin, readClientId } from './authorize.js';
 import { parseKnowledgeBases } from './knowledge.js';
 import { getSelection, setSelection } from './selection.js';
+import { readDraft, saveDraft } from './draft.js';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 
@@ -154,6 +155,18 @@ export function apply(ctx) {
     add(`${PREFIX}/status`, ['GET'], async () => reply({ ok: true, status: getImaToolStatus(ctx.tools) }));
 
     add(`${PREFIX}/version`, ['GET'], async () => reply({ ok: true, version: await readVersion() }));
+
+    // 连接配置草稿：填到一半可以先存后台，重开面板自动填回。
+    add(`${PREFIX}/draft`, ['GET'], async () => {
+      try { return reply({ ok: true, draft: await readDraft() }); }
+      catch { return reply({ ok: false, error: 'Could not read setup draft' }, 500); }
+    });
+    add(`${PREFIX}/draft`, ['POST'], async request => {
+      let body = null;
+      try { body = await request.json(); } catch { body = null; }
+      try { return reply({ ok: true, draft: await saveDraft(body) }); }
+      catch (error) { return reply({ ok: false, error: (error && error.message) || 'Could not save setup draft' }, 400); }
+    });
 
     // 一键配置需要的全部前置信息：server.mjs 路径、Client ID、浏览器桥状态。
     add(`${PREFIX}/bootstrap`, ['GET'], async () => {

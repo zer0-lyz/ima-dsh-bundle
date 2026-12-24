@@ -23,6 +23,9 @@ let bootstrapPayload = {
   bridge: { ok: true, extensionConnected: true },
   manual: { snippet: 'console-snippet', loginUrl: 'https://ima.qq.com/' },
 };
+// 连接配置草稿：GET 返回已存草稿；POST 记录面板上报的内容。
+let draftPayload = { ok: true, draft: null };
+const draftSaves = [];
 // 保存连接时真正写进连接器行的草稿。
 const saves = [];
 const createdSessions = [];
@@ -74,6 +77,14 @@ async function loadPlugin() {
     }
     if (path.includes('/selection')) return json({ ok: true, selections: [], selection: null, threadId: 'thread-abc', source: 'none' });
     if (path.includes('/bootstrap')) return json(bootstrapPayload);
+    if (path.includes('/draft')) {
+      if (options && options.method === 'POST') {
+        const body = options && options.body ? JSON.parse(options.body) : {};
+        draftSaves.push(body);
+        return json({ ok: true, draft: body });
+      }
+      return json(draftPayload);
+    }
     if (path.includes('/version')) return json({ ok: true, version: '0.1.0' });
     if (path.includes('/status')) return json({ ok: true, status: statusPayload });
     return json({ ok: true });
@@ -407,6 +418,36 @@ test('one-click setup starts a fresh conversation with a non-secret prompt', asy
   assert.match(queuedSessionPrompts[promptIndex].parts[0].text, /不要.*凭据.*聊天/);
   assert.doesNotMatch(queuedSessionPrompts[promptIndex].parts[0].text, /sk-test|IMA-TOKEN=/);
   assert.deepEqual(openedSessions.slice(openedIndex), [createdSessions[startIndex].id]);
+});
+
+test('setup form is prefilled from the saved draft and the draft save posts without validation', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  draftPayload = { ok: true, draft: { key: 'sk-draft', path: '/tmp/draft-server.mjs', client: '', cookie: 'IMA-TOKEN=t; IMA-UID=u; IMA-REFRESH-TOKEN=r' } };
+  try {
+    const { views } = await loadPlugin();
+    const tree = await render(views['main'].view);
+    // 草稿里的 API Key 自动填回空表单；路径走自动识别提示
+    const inputs = descendants(tree).filter(node => node.type === 'input' || node.type === 'textarea');
+    assert.ok(inputs.some(node => node.props.value === 'sk-draft'), 'API key is restored from the draft');
+    assert.ok(texts(tree).some(text => text.includes('/tmp/draft-server.mjs')), 'draft path wins over bootstrap detection');
+    // 自动抓取模式下 Cookie 区是折叠的；展开后再确认草稿 Cookie 已填回
+    const disclosure = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('').includes('手动填入 Cookie'));
+    assert.ok(disclosure, 'the manual cookie disclosure is present');
+    await disclosure.props.onClick();
+    const expanded = await render(views['main'].view);
+    const expandedInputs = descendants(expanded).filter(node => node.type === 'input' || node.type === 'textarea');
+    assert.ok(expandedInputs.some(node => typeof node.props.value === 'string' && node.props.value.includes('IMA-TOKEN=')), 'cookie is restored from the draft');
+    // 保存草稿不做四步校验，把当前表单原样记到后台
+    const saveDraft = descendants(expanded).find(node => node.type === 'button' && (node.children || []).join('') === '保存草稿');
+    assert.ok(saveDraft, 'the draft save button is visible');
+    await saveDraft.props.onClick();
+    assert.equal(draftSaves.length, 1);
+    assert.equal(draftSaves[0].key, 'sk-draft');
+    assert.match(draftSaves[0].cookie, /IMA-TOKEN=/);
+  } finally {
+    // 别把这份草稿漏给后面的用例
+    draftPayload = { ok: true, draft: null };
+  }
 });
 
 test('setup offers authorize, capture and save actions', async () => {

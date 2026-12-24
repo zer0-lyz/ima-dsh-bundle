@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
         step4Hint: '前 3 步都完成后保存，插件会新建一条名为 ima-plugin 的连接。',
         aiSetup: '一键 AI 配置', aiSetupBusy: '正在打开配置助手…', aiSetupStarted: '已在新对话中启动 IMA 配置助手。',
         aiSetupPrompt: '请协助我完成 IMA 知识库插件配置。优先使用右侧栏「连接配置」中的本地设置流程；如果需要 API Key、Cookie 或其他凭据，请让我只在插件侧栏的本地表单中输入，绝不要要求我把凭据发到聊天里，也不要把任何凭据写入或转发到对话。请按步骤指导我，只有我确认本地保存后，才检查连接状态；不要假设配置已完成或宣称未验证的结果。',
+        draftSave: '保存草稿', draftSaving: '保存草稿中…', draftSaved: '草稿已保存，重开面板会自动填回。',
         stTodo: '未完成', stDoing: '进行中', stDone: '已完成', stBlocked: '还差这一步',
         blockedHint: '先把上面标成「还差这一步」的步骤做完，再保存。',
         key: 'API Key', keyHint: '在 ima.qq.com/agent-interface 申请', keyLink: '打开 IMA 开放平台申请 API Key →', loginLink: '打开 IMA 登录页 →',
@@ -86,6 +87,7 @@ window.__ModuleLoader__.load({
         step4Hint: 'Save after the first three steps; the plugin creates a connection named ima-plugin.',
         aiSetup: 'Set up with AI', aiSetupBusy: 'Opening setup assistant…', aiSetupStarted: 'The IMA setup assistant was started in a new conversation.',
         aiSetupPrompt: 'Help me set up the IMA knowledge-base plugin. Prefer the local setup flow in the right sidebar under Connection setup. If an API key, cookie, or other credential is needed, ask me to enter it only in the plugin sidebar’s local form; never ask me to post credentials in chat or write/forward credentials into this conversation. Guide me step by step, and check connection status only after I confirm the local save. Do not assume setup is complete or claim unverified results.',
+        draftSave: 'Save draft', draftSaving: 'Saving draft…', draftSaved: 'Draft saved; it will be restored next time.',
         stTodo: 'To do', stDoing: 'In progress', stDone: 'Done', stBlocked: 'Still needed',
         blockedHint: 'Finish the steps marked "Still needed" above, then save.',
         key: 'API key', keyHint: 'Request one at ima.qq.com/agent-interface', keyLink: 'Open the IMA open platform to request an API key →', loginLink: 'Open the IMA login page →',
@@ -405,6 +407,7 @@ window.__ModuleLoader__.load({
       const [form, setForm] = React.useState({ key: '', path: '', client: '', cookie: '' });
       const [busy, setBusy] = React.useState('');
       const [aiBusy, setAiBusy] = React.useState(false);
+      const [draftBusy, setDraftBusy] = React.useState(false);
       const [manualOpen, setManualOpen] = React.useState(false);
       const [loginStarted, setLoginStarted] = React.useState(false);
       // 自己的连接已经存在时默认只看「已配置」，点「重新配置」才展开空表单。
@@ -437,14 +440,40 @@ window.__ModuleLoader__.load({
       const aiSetupButton = () => h('button', {
         type: 'button', style: aiBusy ? S.btn : S.btnPrimary, disabled: aiBusy, onClick: startAiSetup,
       }, aiBusy ? t('aiSetupBusy') : t('aiSetup'));
+      // 草稿按钮：不做四步校验，随时把填到一半的内容记到本地后台，重开面板自动填回。
+      async function persistDraft() {
+        if (draftBusy) return;
+        setDraftBusy(true);
+        try {
+          const result = await api('/draft', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ key: form.key, path: form.path || serverPath, client: form.client || clientId, cookie: form.cookie }),
+          });
+          if (result && result.ok === false) throw new Error(result.error || t('failed'));
+          notify(t('draftSaved'), 'success');
+        } catch (error) { notify((error && error.message) || t('failed'), 'danger'); }
+        finally { setDraftBusy(false); }
+      }
+      const draftButton = () => h('button', {
+        type: 'button', style: { ...S.btn, marginLeft: 8 }, disabled: draftBusy || Boolean(busy), onClick: persistDraft,
+      }, draftBusy ? t('draftSaving') : t('draftSave'));
       React.useEffect(() => {
         let active = true;
         (async () => {
           try {
-            const data = await api('/bootstrap');
+            // 草稿和引导数据一起取；草稿只填空位，不覆盖用户正在输入的内容。
+            const [data, draftData] = await Promise.all([api('/bootstrap'), api('/draft').catch(() => ({}))]);
             if (!active) return;
+            const draft = (draftData && draftData.draft) || {};
             setBoot({ loading: false, serverPath: data.serverPath || '', clientId: data.clientId || '', bridge: data.bridge || null, manual: data.manual || null });
-            setForm(current => ({ ...current, path: current.path || data.serverPath || '', client: current.client || data.clientId || '' }));
+            setForm(current => ({
+              ...current,
+              key: current.key || draft.key || '',
+              path: current.path || draft.path || data.serverPath || '',
+              client: current.client || draft.client || data.clientId || '',
+              cookie: current.cookie || draft.cookie || '',
+            }));
           } catch { if (active) setBoot({ loading: false, serverPath: '', clientId: '', bridge: null, manual: null }); }
         })();
         return () => { active = false; };
@@ -561,9 +590,11 @@ window.__ModuleLoader__.load({
                   h('a', { href: IMA_KEY_URL, target: '_blank', rel: 'noreferrer noopener', style: S.link }, t('keyLink')), ' · ',
                   h('a', { href: IMA_HOME_URL, target: '_blank', rel: 'noreferrer noopener', style: S.link }, t('loginLink'))),
                 // 识别结果回来之前不显示路径和 Client ID，避免用户看到一堆用不上的字段。
+                // 自动识别提示展示实际生效值（草稿里改过的路径/Client ID 优先于引导探测值）。
                 boot.loading ? null : h('div', null,
-                  boot.serverPath ? h('div', { style: S.hint }, `${t('pathAuto')}：${boot.serverPath}`) : field('path', t('path'), false),
-                  boot.clientId ? h('div', { style: S.hint }, `${t('clientAuto')}：${boot.clientId}`) : field('client', t('client'), true)))),
+                  serverPath ? h('div', { style: S.hint }, `${t('pathAuto')}：${serverPath}`) : field('path', t('path'), false),
+                  clientId ? h('div', { style: S.hint }, `${t('clientAuto')}：${clientId}`) : field('client', t('client'), true),
+                  draftButton()))),
             stepRow(2, state2, t('step2'),
               h('div', null,
                 h('div', { style: S.stepHint }, manualMode ? t('step2Manual') : state2 === 'doing' ? t('step2Doing') : t('step2Hint')),
@@ -593,7 +624,8 @@ window.__ModuleLoader__.load({
                     : h('div', { style: S.hint }, t('snippetMissing')),
                   h('label', { style: S.field }, t('cookie'),
                     h('textarea', { rows: 3, value: form.cookie, onChange: event => { setForm({ ...form, cookie: event.target.value }); setBlocked(''); }, style: S.textarea })),
-                  form.cookie.trim() && !cookieState.complete ? h('div', { style: { ...S.hint, color: BAD } }, t('cookieIncomplete')) : null) : null)),
+                  form.cookie.trim() && !cookieState.complete ? h('div', { style: { ...S.hint, color: BAD } }, t('cookieIncomplete')) : null,
+                  draftButton()) : null)),
             stepRow(4, state4, t('step4'),
               h('div', null,
                 h('div', { style: S.stepHint }, t('step4Hint')),
