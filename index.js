@@ -169,6 +169,39 @@ export function apply(ctx) {
       catch (error) { return reply({ ok: false, error: (error && error.message) || 'Could not save setup draft' }, 400); }
     });
 
+    // DSH 浏览器流程的落地口：页面脚本用 sendBeacon 把 Cookie 直接发到本机，
+    // 值只在「页面 → 本机面板」之间直达，不经过 AI 或对话上下文。
+    // GET 同路径供 AI 轮询确认导入结果（只回 ready 布尔，不回显 Cookie）。
+    add(`${PREFIX}/cookie/import`, ['POST', 'GET'], async request => {
+      if (request.method === 'GET') {
+        try {
+          const draft = await readDraft();
+          const cookie = (draft && draft.cookie) || '';
+          return reply({ ok: true, ready: /IMA-TOKEN=/.test(cookie) && /IMA-UID=/.test(cookie) });
+        } catch (error) {
+          return reply({ ok: false, ready: false, error: (error && error.message) || 'Could not read setup draft' }, 500);
+        }
+      }
+      let value = '';
+      try {
+        const raw = await request.text();
+        value = String(raw || '').trim();
+        if (value.startsWith('{')) {
+          try { value = String((JSON.parse(value) || {}).cookie || ''); } catch { value = ''; }
+        }
+      } catch { value = ''; }
+      value = value.replace(/^\s*x-ima-cookie\s*:\s*/i, '').trim();
+      if (!/IMA-TOKEN=/.test(value) || !/IMA-UID=/.test(value)) {
+        return reply({ ok: false, error: 'Cookie lacks IMA-TOKEN/IMA-UID' }, 400);
+      }
+      try {
+        const previous = (await readDraft()) || { key: '', path: '', client: '', cookie: '' };
+        return reply({ ok: true, ready: true, draft: await saveDraft({ ...previous, cookie: value }) });
+      } catch (error) {
+        return reply({ ok: false, error: (error && error.message) || 'Could not import cookie' }, 500);
+      }
+    });
+
     // 一键配置需要的全部前置信息：server.mjs 路径、Client ID、浏览器桥状态。
     add(`${PREFIX}/bootstrap`, ['GET'], async () => {
       const [serverPath, clientId, bridge] = await Promise.all([

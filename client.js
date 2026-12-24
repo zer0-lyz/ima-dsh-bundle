@@ -31,9 +31,9 @@ window.__ModuleLoader__.load({
         selectAll: '全选所有', clearAll: '取消全选', groupAll: '全选', groupClear: '取消',
         setup: '连接配置', setupHint: '一共 4 步，每步都标了状态；做完前 3 步再保存。',
         step1: '填 API Key', step2: '在浏览器里登录 IMA', step3: '抓取 Cookie', step4: '保存连接',
-        step2Hint: '点「登录授权」会在 Chrome 里打开 IMA 登录页（没看到就切到 Chrome 窗口）；登录完成后回到这里做第 3 步。',
-        step2Doing: '登录页已在 Chrome 打开，没看到就切到 Chrome 窗口；登录完成后点第 3 步的「完成授权」。',
-        step3Hint: '点「完成授权」，插件会到 IMA 页面里把 x-ima-cookie 抓回来；抓不到时在那个页面里随便点一下再试，也可以手动填。',
+        step2Hint: '点「在 DSH 浏览器中登录并导入」，我会在新对话里打开 DSH 自带浏览器进 IMA 登录页；你扫码登录后 Cookie 会自动回到面板（不需要装任何扩展）。',
+        step2Doing: '浏览器流程已在新对话启动；请切到弹出的 DSH 浏览器窗口完成登录，Cookie 会自动导入。',
+        step3Hint: '同一个按钮会复用 DSH 浏览器会话：已登录的话直接把 Cookie 抓回面板；也可以展开手动步骤自己粘贴。',
         step4Hint: '前 3 步都完成后保存，插件会新建一条名为 ima-plugin 的连接。',
         aiSetup: '一键 AI 配置', aiSetupBusy: '正在打开配置助手…', aiSetupStarted: '已在新对话中启动 IMA 配置助手。',
         aiSetupPrompt: '请协助我完成 IMA 知识库插件配置。优先使用右侧栏「连接配置」中的本地设置流程；如果需要 API Key、Cookie 或其他凭据，请让我只在插件侧栏的本地表单中输入，绝不要要求我把凭据发到聊天里，也不要把任何凭据写入或转发到对话。请按步骤指导我，只有我确认本地保存后，才检查连接状态；不要假设配置已完成或宣称未验证的结果。',
@@ -53,10 +53,14 @@ window.__ModuleLoader__.load({
         step2Manual: '没装 opencli 也能用：点下面的链接会在浏览器新标签打开 IMA 登录页，登录后回来做第 3 步。',
         loginManual: '打开 IMA 登录页',
         bridgeHintManual: '没有检测到 opencli 浏览器扩展：自动抓取暂时不可用，可以按第 3 步手动取 Cookie；装好扩展后刷新面板就能恢复自动路径。',
-        captureNeedsBridge: '没检测到浏览器桥，自动抓取不可用；已展开下面的手动步骤。',
         step3Manual: '在刚打开的 IMA 页面按 F12 → Console，粘贴下面这段代码回车；它会自动把完整 Cookie 复制到剪贴板，再粘贴到下面的输入框。',
         copySnippet: '复制代码', copiedSnippet: '已复制',
         snippetMissing: '控制台代码还没加载出来：重启一次 DSH 就会出现在这里。',
+        browserFlow: '在 DSH 浏览器中登录并导入',
+        browserFlowBusy: '流程已启动…',
+        browserImportDone: 'Cookie 已自动导入，点「保存连接」完成配置。',
+        waitingImport: '等待你在 DSH 浏览器里完成登录…',
+        browserPrompt: '请帮我在 DSH 的 agent 浏览器里完成 IMA 登录，并把 Cookie 直接导入到配置面板。硬性约束：Cookie 的值全程不要读取、打印、复制或转发到对话里，你只能报告状态。\n1. 先用 bcdp_space（op 为 window，headed 为 true）确保 agent 浏览器是有窗口的，再用 bcdp_navigate 打开 https://ima.qq.com/ 。\n2. 告诉我「请在弹出的 DSH 浏览器窗口里登录 IMA（扫码）」，然后调用 bcdp_wait_for_human 等我登录完成（timeout 用最大值）。\n3. 登录完成后用 bcdp_script 在 IMA 页面执行脚本：读取 localStorage 的 ima-universal-local-storage-accountInfo，按顺序拼 IMA-UID、IMA-TOKEN、IMA-REFRESH-TOKEN（refreshToken 要 encodeURIComponent）、UID-TYPE、TOKEN-TYPE，用 "; " 连接；若 IMA-TOKEN 或 IMA-UID 缺失，则挂 XHR/fetch 拦截钩子捕获 x-ima-cookie 请求头，并自动点击页面里文本为「知识库」的元素触发请求，等 1.5 秒后取值。\n4. 在同一个页面脚本里拿到 Cookie 字符串后，立刻执行 navigator.sendBeacon(\'{import}\', cookieString) 直接发给面板本地服务——必须在页面里完成，不要把值带回你的上下文。\n5. 之后用 bcdp_http GET {check} 确认返回 ready=true；把「导入成功/失败」告诉我。失败时让我改用面板里的手动粘贴流程，不要重试读取 Cookie 值。',
         cookieIncomplete: '这段 Cookie 里没有 IMA-TOKEN / IMA-UID，服务端会报登录过期；请用上面的控制台代码重新取一次。',
         save: '保存连接', update: '更新连接', saving: '正在保存…',
         needKey: '请先粘贴 API Key。', needPath: '没有找到 server.mjs，请填写绝对路径。', needClient: '请填写 Client ID。',
@@ -86,9 +90,9 @@ window.__ModuleLoader__.load({
         selectAll: 'Select all', clearAll: 'Clear all', groupAll: 'All', groupClear: 'Clear',
         setup: 'Setup', setupHint: 'Four steps, each with its own status; finish the first three, then save.',
         step1: 'Paste the API key', step2: 'Sign in to IMA in your browser', step3: 'Capture the cookie', step4: 'Save the connection',
-        step2Hint: '"Authorize" opens the IMA login page in Chrome (switch to the Chrome window if you do not see it); once you are signed in, come back and do step 3.',
-        step2Doing: 'The login page is open in Chrome — switch to that window if needed. Finish signing in, then click "Finish authorization" in step 3.',
-        step3Hint: '"Finish authorization" reads x-ima-cookie from the IMA page itself; if it misses, click around on that page and retry, or paste it manually.',
+        step2Hint: 'Click "Log in via the DSH browser and import": I will open the built-in DSH browser to the IMA login page in a new conversation; after you scan the QR code, the cookie comes back to the panel automatically (no extension needed).',
+        step2Doing: 'The browser flow started in a new conversation; switch to the DSH browser window that popped up, finish signing in, and the cookie imports itself.',
+        step3Hint: 'The same button reuses the DSH browser session: if you are already signed in, it pulls the cookie straight into the panel; you can also expand the manual steps and paste it yourself.',
         step4Hint: 'Save after the first three steps; the plugin creates a connection named ima-plugin.',
         aiSetup: 'Set up with AI', aiSetupBusy: 'Opening setup assistant…', aiSetupStarted: 'The IMA setup assistant was started in a new conversation.',
         aiSetupPrompt: 'Help me set up the IMA knowledge-base plugin. Prefer the local setup flow in the right sidebar under Connection setup. If an API key, cookie, or other credential is needed, ask me to enter it only in the plugin sidebar’s local form; never ask me to post credentials in chat or write/forward credentials into this conversation. Guide me step by step, and check connection status only after I confirm the local save. Do not assume setup is complete or claim unverified results.',
@@ -108,10 +112,14 @@ window.__ModuleLoader__.load({
         step2Manual: 'No opencli needed: the link below opens the IMA login page in a new browser tab; sign in, then come back for step 3.',
         loginManual: 'Open the IMA login page',
         bridgeHintManual: 'The opencli browser extension was not detected, so automatic capture is unavailable for now; follow step 3 to paste the cookie manually. Install the extension and refresh the panel to get the automatic path back.',
-        captureNeedsBridge: 'No browser bridge detected, so automatic capture is unavailable; the manual steps below are now expanded.',
         step3Manual: 'On the IMA page press F12 → Console, paste the code below and press Enter; it copies the full cookie to your clipboard, then paste it into the box below.',
         copySnippet: 'Copy code', copiedSnippet: 'Copied',
         snippetMissing: 'The console code is not loaded yet; restart DSH once and it will show up here.',
+        browserFlow: 'Log in via the DSH browser and import',
+        browserFlowBusy: 'Flow started…',
+        browserImportDone: 'Cookie imported automatically; click "Save connection" to finish.',
+        waitingImport: 'Waiting for you to finish signing in inside the DSH browser…',
+        browserPrompt: 'Help me complete the IMA login inside the DSH agent browser and import the cookie straight into the setup panel. Hard constraint: never read, print, copy, or forward the cookie value into this conversation; report status only.\n1. Use bcdp_space (op "window", headed true) to make the agent browser a visible window, then bcdp_navigate to https://ima.qq.com/ .\n2. Tell me "Please sign in to IMA (scan the QR code) in the DSH browser window that popped up", then call bcdp_wait_for_human and wait for me to finish (use the maximum timeout).\n3. Once I am signed in, use bcdp_script on the IMA page: read localStorage key ima-universal-local-storage-accountInfo and assemble IMA-UID, IMA-TOKEN, IMA-REFRESH-TOKEN (encodeURIComponent the refresh token), UID-TYPE, TOKEN-TYPE joined with "; ". If IMA-TOKEN or IMA-UID is missing, hook XMLHttpRequest/fetch to capture the x-ima-cookie request header, click the element whose text is 知识库 to trigger a request, and read the captured value after 1.5 seconds.\n4. In that same page script, immediately call navigator.sendBeacon(\'{import}\', cookieString) to post the cookie to the panel\'s local service — do it inside the page; never bring the value back into your context.\n5. Then use bcdp_http GET {check} and confirm ready=true; report success or failure only. On failure, tell me to use the manual paste flow in the panel instead of retrying to read the cookie value.',
         cookieIncomplete: 'This cookie has no IMA-TOKEN / IMA-UID, so the server will report an expired login; run the console code above again.',
         save: 'Save connection', update: 'Update connection', saving: 'Saving…',
         needKey: 'Paste the API key first.', needPath: 'server.mjs not found; enter an absolute path.', needClient: 'Enter the Client ID.',
@@ -431,6 +439,15 @@ window.__ModuleLoader__.load({
       return prompt;
     }
 
+    // DSH 浏览器流程的提示词：AI 只负责开窗口、等登录、在页面里执行「读取+sendBeacon」，
+    // Cookie 的值永远停在「页面 → 面板本地服务」这条直达链路上，不进对话。
+    function buildBrowserFlowPrompt({ t, origin }) {
+      const base = origin || 'http://127.0.0.1';
+      return t('browserPrompt')
+        .replace(/\{import\}/g, `${base}/api/ima-guide/cookie/import`)
+        .replace(/\{check\}/g, `${base}/api/ima-guide/cookie/import?check=1`);
+    }
+
     function SetupCard({ connectors, notify, readyName }) {
       const t = useLocale();
       const remote = remoteOf();
@@ -441,6 +458,11 @@ window.__ModuleLoader__.load({
       const [draftBusy, setDraftBusy] = React.useState(false);
       const [manualOpen, setManualOpen] = React.useState(false);
       const [loginStarted, setLoginStarted] = React.useState(false);
+      // DSH 浏览器流程：点了按钮后轮询草稿，Cookie 自动导入就提示保存。
+      const [browserBusy, setBrowserBusy] = React.useState(false);
+      const [waitingImport, setWaitingImport] = React.useState(false);
+      const pollRef = React.useRef(null);
+      React.useEffect(() => () => { if (pollRef.current) clearInterval(pollRef.current); }, []);
       // 自己的连接已经存在时默认只看「已配置」，点「重新配置」才展开空表单。
       const [reconfig, setReconfig] = React.useState(false);
       // 保存时缺哪一步就标红哪一步，而不是弹一个笼统的错误。
@@ -476,6 +498,57 @@ window.__ModuleLoader__.load({
       const aiAssistButton = () => h('button', {
         type: 'button', style: { ...S.btn, marginLeft: 6 }, disabled: aiBusy, onClick: startAiSetup,
       }, aiBusy ? t('aiAssistBusy') : t('aiAssist'));
+
+      function startImportPolling() {
+        if (pollRef.current) clearInterval(pollRef.current);
+        const tick = async () => {
+          try {
+            const data = await api('/draft');
+            const cookie = (data && data.draft && data.draft.cookie) || '';
+            if (normalizeCookieInput(cookie).complete) {
+              clearInterval(pollRef.current);
+              pollRef.current = null;
+              setWaitingImport(false);
+              setForm(f => ({ ...f, cookie }));
+              notify(t('browserImportDone'), 'success');
+            }
+          } catch { /* 下个周期再试 */ }
+        };
+        tick();
+        pollRef.current = setInterval(tick, 3000);
+      }
+
+      async function startBrowserFlow() {
+        if (browserBusy || busy) return;
+        setBrowserBusy(true);
+        try {
+          const sessions = clientContext && clientContext.get('sessions');
+          const uiWorkspace = clientContext && clientContext.get('uiWorkspace');
+          if (!sessions || typeof sessions.create !== 'function' || typeof sessions.using !== 'function' || !uiWorkspace || typeof uiWorkspace.openSession !== 'function') {
+            throw new Error(t('failed'));
+          }
+          const sessionId = await sessions.create({});
+          const submitted = await sessions.using(sessionId, { source: 'controllerOperation' }, async reference => {
+            await reference.ready;
+            const origin = (typeof window !== 'undefined' && window.location && window.location.origin) || '';
+            return reference.binding.session.prompt([{ type: 'text', text: buildBrowserFlowPrompt({ t, origin }) }], 'queue');
+          });
+          if (submitted && submitted.ok === false) throw new Error(t('failed'));
+          uiWorkspace.openSession(sessionId);
+          setLoginStarted(true);
+          setWaitingImport(true);
+          startImportPolling();
+          notify(t('browserFlowBusy'), 'success');
+        } catch (error) {
+          notify((error && error.message) || t('failed'), 'danger');
+        } finally {
+          setBrowserBusy(false);
+        }
+      }
+
+      const browserFlowButton = () => h('button', {
+        type: 'button', style: S.btnPrimary, disabled: browserBusy || Boolean(busy), onClick: startBrowserFlow,
+      }, browserBusy ? t('browserFlowBusy') : t('browserFlow'));
       // 草稿按钮：不做四步校验，随时把填到一半的内容记到本地后台，重开面板自动填回。
       async function persistDraft() {
         if (draftBusy) return;
@@ -535,27 +608,6 @@ window.__ModuleLoader__.load({
       }
       const field = (name, label, secret, placeholder) => h('label', { style: S.field }, label,
         h('input', { type: secret ? 'password' : 'text', autoComplete: 'off', value: form[name], placeholder: placeholder || '', onChange: event => setForm({ ...form, [name]: event.target.value }), style: S.input }));
-      async function startLogin() {
-        if (busy) return;
-        setBusy('login');
-        try {
-          const data = await api('/authorize/start', { method: 'POST' });
-          if (data.ok) setLoginStarted(true);
-          else notify(data.error || t('failed'), 'danger');
-        } catch (error) { notify((error && error.message) || t('failed'), 'danger'); }
-        finally { setBusy(''); }
-      }
-      async function capture() {
-        if (busy) return;
-        if (manualMode) { setManualOpen(true); notify(t('captureNeedsBridge'), 'danger'); return; }
-        setBusy('capture');
-        try {
-          const data = await api('/authorize/capture', { method: 'POST' });
-          if (data.ok && data.cookie) { setForm({ ...form, cookie: data.cookie }); setBlocked(''); }
-          else notify((data.error || t('failed')) + (data.hint ? ' ' + data.hint : ''), 'danger');
-        } catch (error) { notify((error && error.message) || t('failed'), 'danger'); }
-        finally { setBusy(''); }
-      }
       async function save(event) {
         event.preventDefault();
         if (busy) return;
@@ -621,8 +673,8 @@ window.__ModuleLoader__.load({
       const step1Ok = Boolean(form.key.trim()) && Boolean(serverPath) && Boolean(clientId);
       const cookieOk = Boolean(form.cookie.trim());
       const state1 = step1Ok ? 'done' : (blocked === 'key' || blocked === 'path' || blocked === 'client') ? 'blocked' : 'todo';
-      const state2 = cookieOk ? 'done' : loginStarted ? 'doing' : 'todo';
-      const state3 = cookieOk ? 'done' : busy === 'capture' ? 'doing' : blocked === 'cookie' ? 'blocked' : 'todo';
+      const state2 = cookieOk ? 'done' : (loginStarted || waitingImport || browserBusy) ? 'doing' : 'todo';
+      const state3 = cookieOk ? 'done' : browserBusy ? 'doing' : blocked === 'cookie' ? 'blocked' : 'todo';
       const state4 = own ? 'done' : busy === 'save' ? 'doing' : 'todo';
       return h('div', { style: S.section },
         h('div', { style: S.sectionHead }, h('span', { style: S.sectionLabel }, t('setup')), aiSetupButton()),
@@ -644,23 +696,15 @@ window.__ModuleLoader__.load({
                   draftButton()))),
             stepRow(2, state2, t('step2'),
               h('div', null,
-                h('div', { style: S.stepHint }, manualMode ? t('step2Manual') : state2 === 'doing' ? t('step2Doing') : t('step2Hint')),
-                h('div', { style: S.row },
-                  h('span', { style: { ...S.dot, background: bridgeOk ? OK : WARN } }),
-                  h('span', { style: S.grow }, t('bridge')),
-                  h('span', { style: bridgeOk ? S.badgeSoft : S.badgeWarn }, bridgeOk ? t('bridgeOk') : t('bridgeBad'))),
-                bridgeOk ? null : h('div', { style: S.hint }, manualMode ? t('bridgeHintManual') : t('bridgeHint')),
-                bridgeOk ? null : h('div', { style: { ...S.row, marginTop: 4 } }, aiAssistButton()),
-                manualMode
-                  ? h('a', { href: (boot.manual && boot.manual.loginUrl) || IMA_HOME_URL, target: '_blank', rel: 'noreferrer noopener', style: { ...S.btn, display: 'inline-block', textDecoration: 'none' }, onClick: () => setLoginStarted(true) }, t('loginManual'))
-                  : h('button', { type: 'button', style: S.btn, disabled: Boolean(busy) || boot.loading, onClick: startLogin }, busy === 'login' ? t('refreshing') : t('login')))),
+                h('div', { style: S.stepHint }, state2 === 'doing' ? t('step2Doing') : t('step2Hint')),
+                browserFlowButton(),
+                waitingImport ? h('div', { style: { ...S.hint, marginTop: 4 } }, t('waitingImport')) : null)),
             stepRow(3, state3, t('step3'),
               h('div', null,
                 h('div', { style: S.stepHint }, t('step3Hint')),
                 h('div', { style: S.row },
-                  h('button', { type: 'button', style: S.btn, disabled: Boolean(busy) || boot.loading, onClick: capture }, busy === 'capture' ? t('capturing') : t('capture')),
+                  browserFlowButton(),
                   cookieOk ? h('span', { style: S.badgeSoft }, t('captured')) : null),
-                bridgeOk ? null : h('div', { style: S.hint }, t('bridgeHintManual')),
                 cookieOk ? null : h('div', { style: { ...S.row, marginTop: 4 } }, aiAssistButton()),
                 h('button', { type: 'button', style: { ...S.disclosure, marginTop: 8 }, onClick: () => setManualOpen(!manualOpen), 'aria-expanded': manualOpen }, manualOpen ? '▾ ' : '▸ ', t('cookieManual')),
                 (manualMode || manualOpen) ? h('div', null,

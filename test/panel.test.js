@@ -42,6 +42,7 @@ async function loadPlugin() {
   const React = {
     createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
     useSyncExternalStore() {},
+    useRef(initial) { const slot = current.refIndex = (current.refIndex || 0) + 1; if (!(slot in (current.refs || (current.refs = {})))) current.refs[slot] = { current: initial }; return current.refs[slot]; },
     useState(initial) {
       // 异步 setState 回来时 current 可能已经指向别的组件，所以把 store 捕获住。
       const store = current;
@@ -436,7 +437,7 @@ test('per-step AI assist buttons queue a progress-aware non-secret prompt', asyn
     const { views } = await loadPlugin();
     const tree = await render(views['main'].view);
     const labels = buttonLabels(tree);
-    assert.equal(labels.filter(label => label === 'AI 辅助配置').length, 2, 'step 2 and step 3 both offer AI assist while the bridge is down');
+    assert.equal(labels.filter(label => label === 'AI 辅助配置').length, 1, 'step 3 offers AI assist while the bridge is down');
     const assist = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === 'AI 辅助配置');
     await assist.props.onClick();
     const text = queuedSessionPrompts[promptIndex].parts[0].text;
@@ -483,12 +484,13 @@ test('setup form is prefilled from the saved draft and the draft save posts with
   }
 });
 
-test('setup offers authorize, capture and save actions', async () => {
+test('setup offers the DSH browser flow and save actions without opencli buttons', async () => {
   statusPayload = { state: 'tools-missing', ready: '' };
   const { views } = await loadPlugin();
   const buttons = buttonLabels(await render(views['main'].view));
-  assert.ok(buttons.includes('登录授权'));
-  assert.ok(buttons.includes('完成授权'));
+  assert.ok(buttons.includes('在 DSH 浏览器中登录并导入'));
+  assert.ok(!buttons.includes('登录授权'), 'the opencli login button is gone');
+  assert.ok(!buttons.includes('完成授权'), 'the opencli capture button is gone');
   assert.ok(buttons.includes('保存连接'));
 });
 
@@ -595,7 +597,7 @@ test('unconfigure removes the saved connection for real', async () => {
   }
 });
 
-test('without the opencli bridge the automatic path stays and the manual steps open', async () => {
+test('without the opencli bridge the DSH browser flow stays primary and manual steps still open', async () => {
   statusPayload = { state: 'tools-missing', ready: '' };
   const previous = bootstrapPayload;
   bootstrapPayload = { ...previous, bridge: { ok: false, extensionConnected: false } };
@@ -603,18 +605,43 @@ test('without the opencli bridge the automatic path stays and the manual steps o
     const { views } = await loadPlugin();
     const tree = await render(views['main'].view);
     const buttons = buttonLabels(tree);
-    assert.ok(buttons.includes('完成授权'), 'the automatic capture button is kept');
+    assert.ok(buttons.includes('在 DSH 浏览器中登录并导入'), 'the DSH browser flow works with or without the bridge');
+    assert.ok(!buttons.includes('完成授权'), 'the opencli capture button is gone');
     assert.ok(buttons.includes('复制代码'));
     assert.ok(buttons.includes('保存连接'));
-    const link = descendants(tree).find(node => node.type === 'a' && String(node.props.href || '').includes('ima.qq.com'));
-    assert.ok(link, 'manual mode opens the login page with a plain link instead of a bridge call');
+    const labels2 = texts(tree);
+    assert.ok(!labels2.includes('打开 IMA 登录页'), 'login is no longer a plain link to the default browser');
     const labels = texts(tree);
-    assert.ok(labels.some(label => label.includes('自动抓取暂时不可用')));
     assert.ok(labels.some(label => label.includes('console-snippet')));
     assert.equal(descendants(tree).filter(node => node.type === 'textarea').length, 1, 'the cookie box is visible right away');
   } finally {
     bootstrapPayload = previous;
     statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('the DSH browser flow button queues a no-echo agent-browser prompt and polls the draft', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const startIndex = createdSessions.length;
+  const promptIndex = queuedSessionPrompts.length;
+  const openedIndex = openedSessions.length;
+  try {
+    const { views } = await loadPlugin();
+    const tree = await render(views['main'].view);
+    const flow = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '在 DSH 浏览器中登录并导入');
+    assert.ok(flow, 'the browser flow button is rendered');
+    await flow.props.onClick();
+    const text = queuedSessionPrompts[promptIndex].parts[0].text;
+    assert.match(text, /bcdp_space/);
+    assert.match(text, /bcdp_wait_for_human/);
+    assert.match(text, /sendBeacon\('http:\/\/127\.0\.0\.1\/api\/ima-guide\/cookie\/import'/);
+    assert.match(text, /不要读取、打印、复制或转发/);
+    assert.doesNotMatch(text, /IMA-TOKEN=t/);
+    assert.equal(createdSessions.length, startIndex + 1);
+    assert.deepEqual(openedSessions.slice(openedIndex), [createdSessions[startIndex].id]);
+    assert.ok(calls.some(item => item.path.includes('/draft')), 'import polling reads the draft right away');
+  } finally {
+    draftPayload = { ok: true, draft: null };
   }
 });
 
