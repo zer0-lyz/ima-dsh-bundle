@@ -88,6 +88,25 @@ async function openExternal(url) {
  */
 export function manualSnippet() {
   return `(() => {
+  const t = v => (v === undefined || v === null ? '' : String(v));
+  let acct = {};
+  try { acct = JSON.parse(localStorage.getItem('ima-universal-local-storage-accountInfo') || '{}'); } catch (e) {}
+  // 快路径：localStorage 里登录态齐全就直接输出并复制，不用等页面发请求。
+  const acctParts = a => [
+    a && a.uid ? 'IMA-UID=' + t(a.uid) : '',
+    a && a.token ? 'IMA-TOKEN=' + t(a.token) : '',
+    a && a.refreshToken ? 'IMA-REFRESH-TOKEN=' + encodeURIComponent(t(a.refreshToken)) : '',
+    a && a.idType ? 'UID-TYPE=' + t(a.idType) : '',
+    a && a.tokenType ? 'TOKEN-TYPE=' + t(a.tokenType) : '',
+  ].filter(Boolean).join('; ');
+  const emit = parts => {
+    console.log('%cIMA_COOKIE', 'font-weight:bold');
+    console.log(parts);
+    try { if (typeof copy === 'function') { copy(parts); console.log('已复制到剪贴板'); } } catch (e) {}
+  };
+  const quickParts = acctParts(acct);
+  if (/IMA-TOKEN=/.test(quickParts) && /IMA-UID=/.test(quickParts)) { emit(quickParts); return 'ok'; }
+  // 兜底：本地登录态不全时，挂 XHR/fetch 钩子并触发一次请求，取页面真实发出的 x-ima-cookie。
   const lower = k => String(k || '').toLowerCase();
   const cap = { v: '' };
   const orig = XMLHttpRequest.prototype.setRequestHeader;
@@ -112,20 +131,7 @@ export function manualSnippet() {
   const el = [...document.querySelectorAll('div,span,a,button')].find(n => (n.textContent || '').trim() === '知识库');
   if (el) el.click();
   setTimeout(() => {
-    let acct = {};
-    try { acct = JSON.parse(localStorage.getItem('ima-universal-local-storage-accountInfo') || '{}'); } catch (e) {}
-    const t = v => (v === undefined || v === null ? '' : String(v));
-    const parts = [
-      cap.v,
-      acct.uid ? 'IMA-UID=' + t(acct.uid) : '',
-      acct.token ? 'IMA-TOKEN=' + t(acct.token) : '',
-      acct.refreshToken ? 'IMA-REFRESH-TOKEN=' + encodeURIComponent(t(acct.refreshToken)) : '',
-      acct.idType ? 'UID-TYPE=' + t(acct.idType) : '',
-      acct.tokenType ? 'TOKEN-TYPE=' + t(acct.tokenType) : '',
-    ].filter(Boolean).join('; ');
-    console.log('%cIMA_COOKIE', 'font-weight:bold');
-    console.log(parts);
-    try { if (typeof copy === 'function') { copy(parts); console.log('已复制到剪贴板'); } } catch (e) {}
+    emit([cap.v, acctParts(acct)].filter(Boolean).join('; '));
   }, 1500);
   return 'ok';
 })()`;

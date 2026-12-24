@@ -63,11 +63,13 @@ test('assembling without login fields keeps the page cookie untouched', () => {
   assert.equal(assembleCookie(null), '');
 });
 
-test('the manual console snippet hooks the header, reads the login state and copies the result', () => {
+test('the manual console snippet reads local storage first and hooks the header as a fallback', () => {
   const snippet = manualSnippet();
-  assert.ok(snippet.includes('x-ima-cookie'), 'it captures the request header');
+  assert.ok(snippet.indexOf('localStorage.getItem') < snippet.indexOf('XMLHttpRequest'), 'it tries local storage before hooking requests');
+  assert.ok(snippet.includes('IMA-TOKEN='), 'the quick path assembles what the server needs');
+  assert.ok(snippet.includes('x-ima-cookie'), 'the fallback still captures the request header');
   assert.ok(snippet.includes('ima-universal-local-storage-accountInfo'), 'it reads the login state from local storage');
-  assert.ok(snippet.includes('IMA-TOKEN=') && snippet.includes('IMA-UID='), 'it assembles what the server needs');
+  assert.ok(snippet.includes('IMA-UID=') && snippet.includes('IMA-TOKEN='), 'it assembles what the server needs');
   assert.ok(snippet.includes('copy(parts)'), 'it copies the cookie for the user');
   assert.equal(LOGIN_URL, 'https://ima.qq.com/');
 });
