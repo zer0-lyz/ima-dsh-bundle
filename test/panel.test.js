@@ -258,9 +258,9 @@ test('registers the left entry, the main panel and the right sidebar tab', async
   assert.deepEqual(Object.keys(views).sort(), ['main', 'sidebar.panellist', 'sidebar.right.pane.tab']);
   assert.equal(views['sidebar.panellist'].options.id, 'ima-guide');
   assert.equal(views['main'].options.key, 'ima-guide');
-  assert.equal(views['sidebar.right.pane.tab'].options.key, '@local/ima-dsh-bundle/sidebar');
+  assert.equal(views['sidebar.right.pane.tab'].options.key, 'ima-dsh-bundle/sidebar');
   assert.equal(rightTabs.length, 1);
-  assert.equal(rightTabs[0].id, '@local/ima-dsh-bundle/sidebar');
+  assert.equal(rightTabs[0].id, 'ima-dsh-bundle/sidebar');
   assert.ok(Array.isArray(rightTabs[0].guide) && rightTabs[0].guide.length > 0);
 });
 
@@ -920,7 +920,7 @@ test('authorizing from the DSH browser reads the login state, fills the local co
       executed = { code, userGesture };
       return JSON.stringify({
         ok: true,
-        cookie: 'IMA-UID=42; IMA-TOKEN=tok; IMA-REFRESH-TOKEN=rt; UID-TYPE=1; TOKEN-TYPE=2',
+        cookie: 'IMA-GUID=guid-1; PLATFORM=H5; IMA-UID=42; IMA-TOKEN=tok; IMA-REFRESH-TOKEN=rt; UID-TYPE=1; TOKEN-TYPE=2',
         source: 'header+localStorage',
       });
     },
@@ -936,6 +936,40 @@ test('authorizing from the DSH browser reads the login state, fills the local co
     assert.ok(executed.code.includes('ima-universal-local-storage-accountInfo'));
     assert.ok(executed.code.includes('x-ima-cookie'));
     assert.ok(executed.code.includes('知识库'));
+    // 真正执行一次面板注入页面的探针：只有请求头环境字段和本地账号字段都齐了才拼接返回。
+    let probeTick = null;
+    let probeCleared = false;
+    const probeStorage = new Map([
+      ['ima-universal-local-storage-accountInfo', JSON.stringify({ uid: '42', token: 'tok', refreshToken: 'rt', idType: '1', tokenType: '2' })],
+    ]);
+    const probeTrigger = { textContent: '知识库', clicks: 0, click() { this.clicks += 1; } };
+    class ProbeXHR { setRequestHeader() {} }
+    const probeWindow = { fetch: async () => ({}) };
+    const probeContext = {
+      window: probeWindow,
+      XMLHttpRequest: ProbeXHR,
+      fetch: async () => ({}),
+      localStorage: { getItem: key => (probeStorage.has(key) ? probeStorage.get(key) : null) },
+      document: { querySelectorAll: () => [probeTrigger] },
+      console: { log() {}, error() {} },
+      encodeURIComponent,
+      setInterval: fn => { probeTick = fn; return 1; },
+      clearInterval: () => { probeCleared = true; },
+    };
+    const probePromise = vm.runInNewContext(executed.code, probeContext);
+    assert.equal(probeTrigger.clicks, 1, 'the probe clicks once to trigger the page request');
+    assert.ok(probeTick, 'the probe polls for the request header');
+    probeTick();
+    assert.equal(probeCleared, false, 'localStorage alone never resolves the probe');
+    ProbeXHR.prototype.setRequestHeader.call({}, 'x-ima-cookie', 'IMA-GUID=guid-1; PLATFORM=H5; IMA-UID=9; IMA-TOKEN=stale');
+    probeTick();
+    assert.equal(probeCleared, true);
+    const probeResult = JSON.parse(await probePromise);
+    assert.deepEqual(probeResult, {
+      ok: true,
+      cookie: 'IMA-GUID=guid-1; PLATFORM=H5; IMA-UID=42; IMA-TOKEN=tok; IMA-REFRESH-TOKEN=rt; UID-TYPE=1; TOKEN-TYPE=2',
+      source: 'header+localStorage',
+    }, 'the in-app probe keeps environment fields and fresh account fields together');
     tree = await render(views['main'].view);
     assert.equal(queuedSessionPrompts.length, promptStart, 'no secret is sent to an AI conversation');
     assert.equal(draftSaves.length, 0, 'the auth click does not write a draft');
@@ -949,7 +983,48 @@ test('authorizing from the DSH browser reads the login state, fills the local co
     await form.props.onSubmit({ preventDefault() {} });
     assert.equal(saves.length, 1);
     const cookie = saves[0].env.find(item => item.key === 'IMA_COOKIE');
-    assert.equal(cookie.value, 'IMA-UID=42; IMA-TOKEN=tok; IMA-REFRESH-TOKEN=rt; UID-TYPE=1; TOKEN-TYPE=2');
+    assert.equal(cookie.value, 'IMA-GUID=guid-1; PLATFORM=H5; IMA-UID=42; IMA-TOKEN=tok; IMA-REFRESH-TOKEN=rt; UID-TYPE=1; TOKEN-TYPE=2');
+  } finally {
+    webviews.length = 0;
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('browser authorization refuses an account-only cookie without the request-header environment fields', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  saves.length = 0;
+  webviews.push({
+    getURL: () => 'https://ima.qq.com/',
+    executeJavaScript: async () => JSON.stringify({
+      ok: true,
+      cookie: 'IMA-UID=42; IMA-TOKEN=tok; IMA-REFRESH-TOKEN=rt; UID-TYPE=1; TOKEN-TYPE=2',
+      source: 'localStorage',
+    }),
+  });
+  try {
+    const { views } = await loadPlugin();
+    let tree = await render(views['main'].view);
+    const authorize = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '从内置浏览器完成授权');
+    await authorize.props.onClick();
+    tree = await render(views['main'].view);
+    const authorizeAfter = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '从内置浏览器完成授权');
+    assert.ok(authorizeAfter, 'the button stays available for a retry');
+    assert.ok(!texts(tree).some(label => label.includes('Cookie 格式已填写')), 'account-only data must not be marked captured');
+    assert.ok(texts(tree).some(label => label.includes('没抓到请求头 x-ima-cookie')), 'the user is told that the environment fields were missing');
+    const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
+    key.props.onChange({ target: { value: 'sk-test' } });
+    tree = await render(views['main'].view);
+    const openManual = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('').includes('手动填入 Cookie'));
+    if (openManual) {
+      openManual.props.onClick();
+      tree = await render(views['main'].view);
+    }
+    const textarea = descendants(tree).find(node => node.type === 'textarea');
+    textarea.props.onChange({ target: { value: 'IMA-UID=42; IMA-TOKEN=tok; IMA-REFRESH-TOKEN=rt; UID-TYPE=1; TOKEN-TYPE=2' } });
+    tree = await render(views['main'].view);
+    const form = descendants(tree).find(node => node.type === 'form');
+    await form.props.onSubmit({ preventDefault() {} });
+    assert.equal(saves.length, 0, 'saving is refused when only account fields are present');
   } finally {
     webviews.length = 0;
     statusPayload = { state: 'tools-visible', ready: 'ima' };

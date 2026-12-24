@@ -1,4 +1,4 @@
 - insert:
     - id: ima-dsh-guide
-      name: '@local/ima-dsh-bundle'
+      name: ima-dsh-bundle
       config: {}

@@ -1,10 +1,18 @@
 {
-  "name": "@local/ima-dsh-bundle",
-  "version": "0.4.0",
-  "private": true,
+  "name": "ima-dsh-bundle",
+  "version": "0.4.1",
+  "private": false,
   "type": "module",
   "description": "IMA 连接面板 —— 侧栏里登录授权、填一个 API Key 即可连上 IMA 知识库，并检查工具是否就绪",
   "engines": { "dsh": "^0.3.0-rc.4" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "prepublishOnly": "npm test"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
   "exports": { ".": "./index.js", "./client": "./client.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
   "files": ["index.js", "status.js", "authorize.js", "knowledge.js", "selection.js", "draft.js", "client.js", "cordis.patch.yml", "locale/*.json", "docs", "icon.svg", "skills", "scripts", "bridge"],
   "dsh": {

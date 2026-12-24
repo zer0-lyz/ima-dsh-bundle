@@ -14,7 +14,7 @@ DeepSeek Harness 插件：配置 IMA MCP 连接，在侧栏浏览自建、共享
 
 ## 安装
 
-在 DeepSeek Harness 的插件页面添加本插件目录或 GitHub 仓库。插件需要 `package.json` 中 `engines.dsh` 声明的兼容版本；安装后验证面板、连接及问答是否正常。账户凭据需由使用者自行准备；连接所需的 IMA MCP 服务端已随插件包附带（`bridge/server.mjs`），无需另行安装。
+在 DeepSeek Harness 的「添加插件」中输入 npm 包名 `ima-dsh-bundle`（需要特定版本时写 `ima-dsh-bundle@版本号`），国内网络可选择镜像安装源。也可以添加本插件目录、`.tgz` 包或 GitHub 仓库。插件需要 `package.json` 中 `engines.dsh` 声明的兼容版本；安装后验证面板、连接及问答是否正常。账户凭据需由使用者自行准备；连接所需的 IMA MCP 服务端已随插件包附带（`bridge/server.mjs`），无需另行安装。
 
 ### 配套技能
 
@@ -42,7 +42,24 @@ node scripts/install-skill.mjs
 ## 验证
 
 ```bash
-node --test test/*.test.js
+npm test
 ```
 
 自动化测试不能替代真实账户登录、不同对话间切换和订阅权限验证。浏览器桥、IMA 上游接口或用户授权状态变化均可能影响使用。
+
+### 授权与问答故障排查
+
+- 授权时会同时读取本地账号字段（`IMA-UID` / `IMA-TOKEN`）与页面请求头里的环境字段（如 `IMA-GUID` / `PLATFORM`）。只复制本地存储里的账号字段不足以建立 RAG 会话；面板会拒绝这种不完整的 Cookie。
+- 若出现 Token 刷新失败、`init_session` 返回 41，或问答返回 200 但内容为空/登录过期提示：在面板点「解除全部配置」，重新在内置浏览器登录 IMA，点「从内置浏览器完成授权」，再保存连接。只刷新旧 Token 未必能补齐缺失的环境字段。
+- 桥接会在发起问答前检查登录信息，并区分完整的正常回答、登录失败与上游空响应；不会再对空响应返回成功。诊断日志不输出 Cookie、Token 或 API Key。
+
+### 维护者发布
+
+`package.json` 的 `publishConfig` 指向 npm 官方公共仓库，发布后会同步到国内镜像。更新功能后先提升版本号，再登录并发布：
+
+```bash
+npm login --registry=https://registry.npmjs.org/
+npm publish
+```
+
+`prepublishOnly` 会在发布前运行测试。不要将 npm Token 或 `.npmrc` 凭据提交到仓库。

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { BUNDLED_SERVER_PATH, LOGIN_URL, assembleCookie, detectServerPath, extractCookie, manualSnippet, opencliCandidates } from '../authorize.js';
 import { existsSync } from 'node:fs';
 
@@ -63,13 +64,48 @@ test('assembling without login fields keeps the page cookie untouched', () => {
   assert.equal(assembleCookie(null), '');
 });
 
-test('the manual console snippet reads local storage first and hooks the header as a fallback', () => {
+test('the manual console snippet waits for both header environment fields and fresh local login fields', () => {
   const snippet = manualSnippet();
-  assert.ok(snippet.indexOf('localStorage.getItem') < snippet.indexOf('XMLHttpRequest'), 'it tries local storage before hooking requests');
-  assert.ok(snippet.includes('IMA-TOKEN='), 'the quick path assembles what the server needs');
-  assert.ok(snippet.includes('x-ima-cookie'), 'the fallback still captures the request header');
+  assert.ok(snippet.includes('x-ima-cookie'), 'it captures the request header');
   assert.ok(snippet.includes('ima-universal-local-storage-accountInfo'), 'it reads the login state from local storage');
   assert.ok(snippet.includes('IMA-UID=') && snippet.includes('IMA-TOKEN='), 'it assembles what the server needs');
-  assert.ok(snippet.includes('copy(parts)'), 'it copies the cookie for the user');
+  assert.ok(!snippet.includes("source: 'localStorage'") && !snippet.includes("source:'localStorage'"), 'account-only localStorage must never be accepted as a full cookie');
+  assert.ok(snippet.includes('envParts') && snippet.includes('accountReady'), 'it requires both environment and account fields');
+
+  let tick = null;
+  let cleared = false;
+  let copied = '';
+  const logs = [];
+  const store = new Map([
+    ['ima-universal-local-storage-accountInfo', JSON.stringify({ uid: 'old-uid', token: 'old-token', refreshToken: 'old-refresh', idType: '1', tokenType: '2' })],
+  ]);
+  const trigger = { textContent: '知识库', clicks: 0, click() { this.clicks += 1; } };
+  class FakeXHR { setRequestHeader(key, value) { this.headers = { ...(this.headers || {}), [key]: value }; } }
+  const window = { fetch: async () => ({}) };
+  const context = {
+    window,
+    XMLHttpRequest: FakeXHR,
+    fetch: async () => ({}),
+    localStorage: { getItem: key => (store.has(key) ? store.get(key) : null) },
+    document: { querySelectorAll: () => [trigger] },
+    console: { log: (...args) => logs.push(args), error: (...args) => logs.push(args) },
+    copy: value => { copied = value; },
+    encodeURIComponent,
+    setInterval: (fn) => { tick = fn; return 1; },
+    clearInterval: () => { cleared = true; },
+  };
+  const result = vm.runInNewContext(snippet, context);
+  assert.equal(result, 'waiting');
+  assert.equal(trigger.clicks, 1, 'it triggers one page request to obtain the header');
+  assert.ok(tick, 'the snippet polls for the request header and login state');
+  tick();
+  assert.equal(copied, '', 'account-only local storage is not enough to emit a cookie');
+  FakeXHR.prototype.setRequestHeader.call({}, 'x-ima-cookie', 'IMA-GUID=guid-1; PLATFORM=H5; IMA-UID=9; IMA-TOKEN=stale; IMA-REFRESH-TOKEN=stale');
+  store.set('ima-universal-local-storage-accountInfo', JSON.stringify({ uid: '42', token: 'fresh-token', refreshToken: 'ref/resh+1', idType: '1', tokenType: '2' }));
+  tick();
+  assert.equal(cleared, true);
+  assert.equal(copied, 'IMA-GUID=guid-1; PLATFORM=H5; IMA-UID=42; IMA-TOKEN=fresh-token; IMA-REFRESH-TOKEN=ref%2Fresh%2B1; UID-TYPE=1; TOKEN-TYPE=2');
+  assert.ok(logs.some(args => String(args[0]).includes('IMA_COOKIE')));
+  assert.ok(!copied.includes('old-token') && !copied.includes('stale'), 'request-header login fields do not override fresh account fields');
   assert.equal(LOGIN_URL, 'https://ima.qq.com/');
 });

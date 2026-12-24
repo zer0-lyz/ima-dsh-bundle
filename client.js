@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/ima-dsh-bundle',
+  id: 'ima-dsh-bundle',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -7,7 +7,7 @@ window.__ModuleLoader__.load({
     const OWN_NAME = 'ima-plugin';
     const NS = 'local-ima-guide';
     const PANEL_ID = 'ima-guide';
-    const TAB_ID = '@local/ima-dsh-bundle/sidebar';
+    const TAB_ID = 'ima-dsh-bundle/sidebar';
     const DIAG_KEY = 'ima-guide:diag';
     const IMA_LOGIN_URL = 'https://ima.qq.com/';
     const IMA_API_KEY_URL = 'https://ima.qq.com/agent-interface';
@@ -58,8 +58,8 @@ window.__ModuleLoader__.load({
       return null;
     }
 
-    // 在 IMA 页面里读取本地存储的账号登录态（IMA-UID / IMA-TOKEN / IMA-REFRESH-TOKEN 等）；
-    // 不齐时像控制台脚本一样挂 XHR/fetch 钩子、点一下「知识库」取 x-ima-cookie 后拼接。
+    // 在 IMA 页面里同时读取本地账号登录态和页面真实请求头 x-ima-cookie 的环境字段；
+    // 两者缺一不可：本地存储只有账号字段，直接把它当完整 Cookie 会导致 RAG 会话初始化失败。
     const IMA_WEBVIEW_PROBE = `(() => {
   const text = value => (value === undefined || value === null ? '' : String(value));
   const accountKey = 'ima-universal-local-storage-accountInfo';
@@ -71,9 +71,23 @@ window.__ModuleLoader__.load({
     account && account.idType ? 'UID-TYPE=' + text(account.idType) : '',
     account && account.tokenType ? 'TOKEN-TYPE=' + text(account.tokenType) : '',
   ].filter(Boolean).join('; ');
-  const complete = parts => /(?:^|;\\s*)IMA-TOKEN=[^;\\s]+/.test(parts) && /(?:^|;\\s*)IMA-UID=[^;\\s]+/.test(parts);
-  const quick = accountParts(readAccount());
-  if (complete(quick)) return Promise.resolve(JSON.stringify({ ok: true, cookie: quick, source: 'localStorage' }));
+  const loginKeys = ['IMA-UID', 'IMA-TOKEN', 'IMA-REFRESH-TOKEN', 'UID-TYPE', 'TOKEN-TYPE', 'USER_ID'];
+  const envParts = header => text(header).split(';').map(part => part.trim()).filter(part => {
+    const eq = part.indexOf('=');
+    if (eq <= 0) return false;
+    const key = part.slice(0, eq).trim().toUpperCase();
+    const value = part.slice(eq + 1).trim();
+    return value && !/^<redacted>$/i.test(value) && !loginKeys.includes(key);
+  });
+  const merge = header => {
+    const cleanHeader = envParts(header).join('; ');
+    const account = accountParts(readAccount());
+    return [cleanHeader, account].filter(Boolean).join('; ');
+  };
+  const accountReady = account => {
+    const parts = accountParts(account);
+    return /(?:^|;\\s*)IMA-TOKEN=[^;\\s]+/.test(parts) && /(?:^|;\\s*)IMA-UID=[^;\\s]+/.test(parts);
+  };
   const cap = window.__imaDshCap || (window.__imaDshCap = { v: '' });
   if (!window.__imaDshHooked) {
     window.__imaDshHooked = true;
@@ -105,15 +119,16 @@ window.__ModuleLoader__.load({
     let tries = 0;
     const timer = setInterval(() => {
       tries += 1;
-      const parts = [cap.v, accountParts(readAccount())].filter(Boolean).join('; ');
-      if (cap.v && complete(parts)) {
+      const account = readAccount();
+      if (envParts(cap.v).length && accountReady(account)) {
         clearInterval(timer);
-        resolve(JSON.stringify({ ok: true, cookie: parts, source: 'header+localStorage' }));
+        resolve(JSON.stringify({ ok: true, cookie: merge(cap.v), source: 'header+localStorage' }));
         return;
       }
-      if (tries >= 24) {
+      if (trigger && tries % 8 === 0) { try { trigger.click(); } catch (error) {} }
+      if (tries >= 32) {
         clearInterval(timer);
-        resolve(JSON.stringify({ ok: false, error: complete(parts) ? 'header-missing' : 'login-missing' }));
+        resolve(JSON.stringify({ ok: false, error: accountReady(account) ? 'header-missing' : 'login-missing' }));
       }
     }, 250);
   });
@@ -174,7 +189,7 @@ window.__ModuleLoader__.load({
         step3Manual: '在刚打开的 IMA 页面按 F12 → Console，粘贴下面这段代码回车；它会自动把完整 Cookie 复制到剪贴板，再粘贴到下面的输入框。',
         copySnippet: '复制代码', copiedSnippet: '已复制',
         snippetMissing: '控制台代码还没加载出来：重启一次 DSH 就会出现在这里。',
-        cookieIncomplete: '这段 Cookie 里没有 IMA-TOKEN / IMA-UID，服务端会报登录过期；请用上面的控制台代码重新取一次。',
+        cookieIncomplete: 'Cookie 不完整：需要账号字段 IMA-TOKEN / IMA-UID，还需要请求头 x-ima-cookie 里的环境字段（如 IMA-GUID、PLATFORM）。请重新点「从内置浏览器完成授权」，或用上面的控制台代码重新取一次。',
         save: '保存连接', update: '更新连接', saving: '正在保存…',
         needKey: '请先粘贴 API Key。', needPath: '没有找到 server.mjs，请填写绝对路径。', needClient: '请填写 Client ID。',
         needCookie: '还没有授权：先点「登录授权」，或手动填入 Cookie。',
@@ -239,7 +254,7 @@ window.__ModuleLoader__.load({
         step3Manual: 'On the IMA page press F12 → Console, paste the code below and press Enter; it copies the full cookie to your clipboard, then paste it into the box below.',
         copySnippet: 'Copy code', copiedSnippet: 'Copied',
         snippetMissing: 'The console code is not loaded yet; restart DSH once and it will show up here.',
-        cookieIncomplete: 'This cookie has no IMA-TOKEN / IMA-UID, so the server will report an expired login; run the console code above again.',
+        cookieIncomplete: 'Incomplete cookie: it needs the account fields IMA-TOKEN / IMA-UID and the environment fields from the x-ima-cookie request header (such as IMA-GUID and PLATFORM). Authorize from the DSH browser again or run the console code above.',
         save: 'Save connection', update: 'Update connection', saving: 'Saving…',
         needKey: 'Paste the API key first.', needPath: 'server.mjs not found; enter an absolute path.', needClient: 'Enter the Client ID.',
         needCookie: 'Not authorized yet: click "Authorize" or paste the cookie manually.',
@@ -542,13 +557,22 @@ window.__ModuleLoader__.load({
             server.state === 'failed' && server.error ? h('span', { style: S.hint, title: server.error }, server.error) : null)));
     }
 
-    // 手动粘贴的 Cookie 可能带 `x-ima-cookie:` 前缀或整段请求头：统一取出值，并判断是否包含登录态。
+    // 手动粘贴的 Cookie 可能带 `x-ima-cookie:` 前缀或整段请求头：统一取出值，并判断是否同时包含账号登录态和请求头环境字段。
     function normalizeCookieInput(text) {
       const raw = String(text || '').trim();
-      if (!raw) return { cookie: '', complete: false };
+      if (!raw) return { cookie: '', complete: false, hasAccount: false, hasEnv: false };
       const match = raw.match(/x-ima-cookie["']?\s*[:=]\s*["']?([^\r\n"']{20,})/i);
       const cookie = (match ? match[1] : raw).trim();
-      return { cookie, complete: /(?:^|;\s*)IMA-TOKEN=[^;\s]+/.test(cookie) && /(?:^|;\s*)IMA-UID=[^;\s]+/.test(cookie) };
+      const loginKeys = new Set(['IMA-UID', 'IMA-TOKEN', 'IMA-REFRESH-TOKEN', 'UID-TYPE', 'TOKEN-TYPE', 'USER_ID']);
+      const hasEnv = cookie.split(';').some(part => {
+        const eq = part.indexOf('=');
+        if (eq <= 0) return false;
+        const key = part.slice(0, eq).trim().toUpperCase();
+        const value = part.slice(eq + 1).trim();
+        return value && !/^<redacted>$/i.test(value) && !loginKeys.has(key);
+      });
+      const hasAccount = /(?:^|;\s*)IMA-TOKEN=[^;\s]+/.test(cookie) && /(?:^|;\s*)IMA-UID=[^;\s]+/.test(cookie);
+      return { cookie, complete: hasAccount && hasEnv, hasAccount, hasEnv };
     }
 
     // AI 提示词按当前进度拼：只带布尔状态和安全的控制台脚本；API Key / Cookie 的值永远不进对话。
@@ -677,7 +701,7 @@ window.__ModuleLoader__.load({
             return;
           }
           const info = normalizeCookieInput(result.cookie);
-          if (!info.complete) { notify(t('authNotLoggedIn'), 'danger'); return; }
+          if (!info.complete) { notify(info.hasAccount && !info.hasEnv ? t('authHeaderMissing') : t('authNotLoggedIn'), 'danger'); return; }
           setForm(current => ({ ...current, cookie: info.cookie }));
           setBlocked('');
           setLoginStarted(true);

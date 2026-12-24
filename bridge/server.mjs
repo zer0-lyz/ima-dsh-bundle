@@ -135,6 +135,28 @@ function parseBknFromCookie(cookieStr) {
   return null;
 }
 
+/**
+ * RAG 会话需要的完整登录态：本地账号字段（UID/TOKEN）+ 页面请求头里的环境字段。
+ * 自动授权或手动快路径曾只保存账号字段，列表接口看似正常，但 init_session 会返回 41。
+ */
+function checkRagCookieShape(cookieStr) {
+  const loginKeys = new Set(["IMA-UID", "IMA-TOKEN", "IMA-REFRESH-TOKEN", "UID-TYPE", "TOKEN-TYPE", "USER_ID"]);
+  const parts = String(cookieStr || "").split(";").map((part) => part.trim()).filter(Boolean);
+  const hasAccount = /(?:^|;\s*)IMA-TOKEN=[^;\s]+/.test(cookieStr || "") && /(?:^|;\s*)IMA-UID=[^;\s]+/.test(cookieStr || "");
+  const hasEnv = parts.some((part) => {
+    const eq = part.indexOf("=");
+    if (eq <= 0) return false;
+    const key = part.slice(0, eq).trim().toUpperCase();
+    const value = part.slice(eq + 1).trim();
+    return value && !/^<redacted>$/i.test(value) && !loginKeys.has(key);
+  });
+  const missing = [];
+  if (!/(?:^|;\s*)IMA-UID=[^;\s]+/.test(cookieStr || "")) missing.push("IMA-UID");
+  if (!/(?:^|;\s*)IMA-TOKEN=[^;\s]+/.test(cookieStr || "")) missing.push("IMA-TOKEN");
+  if (!hasEnv) missing.push("请求头环境字段（如 IMA-GUID / PLATFORM）");
+  return { ok: hasAccount && hasEnv, missing };
+}
+
 function loadCookieCredentials() {
   const cookie = process.env.IMA_COOKIE || "";
   if (!cookie) {
@@ -388,7 +410,8 @@ async function initSession(knowledgeBaseId) {
 
   if (resp.code !== 0 || !resp.session_id) {
     throw new Error(
-      `init_session 失败 [${resp.code}]：${resp.msg || resp.message || "未返回 session_id"}`
+      `init_session 失败 [${resp.code}]：${resp.msg || resp.message || "未返回 session_id"}。` +
+        "请在插件侧栏点「解除全部配置」后重新登录并完成授权（需要同时包含账号字段和请求头环境字段的完整 Cookie）；只刷新 Token 不足以恢复 RAG 会话。"
     );
   }
   return resp.session_id;
@@ -738,6 +761,14 @@ async function parseSSEStream(response, knowledgeBaseId) {
  * 向知识库发起 RAG 问答（Cookie 认证，完整语义检索+知识图谱+LLM生成）
  */
 async function askKnowledgeBase(question, knowledgeBaseId) {
+  const cookieShape = checkRagCookieShape(process.env.IMA_COOKIE || "");
+  if (!cookieShape.ok) {
+    throw new Error(
+      `IMA_COOKIE 不完整，缺少：${cookieShape.missing.join("、")}。` +
+        "请在插件侧栏点「解除全部配置」后重新打开登录页，登录后点「从内置浏览器完成授权」并保存连接；不要只复制本地存储里的账号字段。"
+    );
+  }
+
   // Step 0: 主动刷新过期 Token（避免首次调用就失败）
   if (hasCookieConfig() && isTokenExpired()) {
     console.error("[Cookie] Token 已过期，先刷新…");
@@ -796,8 +827,46 @@ async function askKnowledgeBase(question, knowledgeBaseId) {
     body: JSON.stringify(requestBody),
   });
 
-  console.error(`[Cookie] QA 响应状态: ${res.status} ${res.statusText}`);
-  console.error(`[Cookie] QA 响应头 content-type: ${res.headers.get("content-type")}`);
+  const qaStatus = res.status;
+  const qaStatusText = res.statusText || "";
+  const qaContentType = res.headers.get("content-type") || "";
+  console.error(`[Cookie] QA 响应状态: ${qaStatus} ${qaStatusText}`);
+  console.error(`[Cookie] QA 响应头 content-type: ${qaContentType || "未提供"}`);
+
+  if (res.ok === false) {
+    let serverError = "";
+    try {
+      const body = JSON.parse(await res.text());
+      if (body && body.code !== undefined) {
+        serverError = `，code=${body.code}${body.msg ? `：${String(body.msg).slice(0, 200)}` : ""}`;
+      }
+    } catch {}
+    throw new Error(
+      `IMA 问答请求失败（HTTP ${qaStatus}${qaStatusText ? ` ${qaStatusText}` : ""}${serverError}）。` +
+        "请稍后重试；若反复失败，请在插件侧栏重新完成授权并保存连接。"
+    );
+  }
+
+  // 有些失败会以 HTTP 200 + JSON 返回（例如登录态失效 code=41）。不要把它当空 SSE 流静默返回。
+  if (qaContentType && !/text\/event-stream/i.test(qaContentType)) {
+    let body = null;
+    try { body = JSON.parse(await res.text()); } catch {}
+    const serverCode = body && body.code !== undefined ? body.code : undefined;
+    const serverMsg = body && (body.msg || body.message) ? String(body.msg || body.message).slice(0, 200) : "";
+    if (serverCode !== undefined) {
+      const loginExpired = isLoginExpiredError({ code: serverCode, msg: serverMsg });
+      throw new Error(
+        `IMA 问答失败 [${serverCode}]：${serverMsg || "服务端未返回事件流"}。` +
+          (loginExpired
+            ? "登录态可能已过期或不完整，请在插件侧栏重新完成授权并保存连接。"
+            : "请稍后重试；若反复失败，请在插件侧栏重新完成授权并保存连接。")
+      );
+    }
+    throw new Error(
+      `IMA 问答未返回事件流（HTTP ${qaStatus}，Content-Type: ${qaContentType}）。` +
+        "请稍后重试；若反复失败，请在插件侧栏重新完成授权并保存连接。"
+    );
+  }
 
   // Step 4: 解析 SSE 流
   const { answer, references, rawEventCount, errorHints, rawEventSummary, rawEventSamples, rawEventTails, allEventTypes, refCandidateEvents, blockMessageDataKeys, referenceIndexesSeen } = await parseSSEStream(res, knowledgeBaseId);
@@ -819,6 +888,16 @@ async function askKnowledgeBase(question, knowledgeBaseId) {
   const finalAnswer = answer.length === 0 && errorHints.length > 0
     ? errorHints.map(h => h.text).join("\n")
     : answer;
+
+  if (!finalAnswer || !finalAnswer.trim()) {
+    const hints = errorHints.map(h => String(h.text || "").trim()).filter(Boolean).join(" | ").slice(0, 500);
+    console.error(`[Cookie] 问答没有可用回答：HTTP ${qaStatus}，content-type=${qaContentType || "未提供"}，SSE事件=${rawEventCount}`);
+    throw new Error(
+      `IMA 问答没有返回可用回答（HTTP ${qaStatus}，Content-Type: ${qaContentType || "未提供"}，SSE 事件数=${rawEventCount}）` +
+        (hints ? `；服务端提示：${hints}` : "") +
+        "。这通常表示登录态失效或不完整；请在插件侧栏点「解除全部配置」后重新登录、完成授权并保存连接。"
+    );
+  }
 
   const result = {
     question,
@@ -1748,7 +1827,11 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error(`启动失败：${err.message || err}`);
-  process.exit(1);
-});
+if (process.env.IMA_BRIDGE_NO_START !== "1") {
+  main().catch((err) => {
+    console.error(`启动失败：${err.message || err}`);
+    process.exit(1);
+  });
+}
+
+export { checkRagCookieShape, askKnowledgeBase };

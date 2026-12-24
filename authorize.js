@@ -91,22 +91,29 @@ export function manualSnippet() {
   const t = v => (v === undefined || v === null ? '' : String(v));
   let acct = {};
   try { acct = JSON.parse(localStorage.getItem('ima-universal-local-storage-accountInfo') || '{}'); } catch (e) {}
-  // 快路径：localStorage 里登录态齐全就直接输出并复制，不用等页面发请求。
   const acctParts = a => [
-    a && a.uid ? 'IMA-UID=' + t(a.uid) : '',
+    a && (a.uid || a.userId) ? 'IMA-UID=' + t(a.uid || a.userId) : '',
     a && a.token ? 'IMA-TOKEN=' + t(a.token) : '',
     a && a.refreshToken ? 'IMA-REFRESH-TOKEN=' + encodeURIComponent(t(a.refreshToken)) : '',
     a && a.idType ? 'UID-TYPE=' + t(a.idType) : '',
     a && a.tokenType ? 'TOKEN-TYPE=' + t(a.tokenType) : '',
   ].filter(Boolean).join('; ');
+  const loginKeys = ['IMA-UID', 'IMA-TOKEN', 'IMA-REFRESH-TOKEN', 'UID-TYPE', 'TOKEN-TYPE', 'USER_ID'];
+  const envParts = header => t(header).split(';').map(x => x.trim()).filter(x => {
+    const i = x.indexOf('=');
+    if (i <= 0) return false;
+    const key = x.slice(0, i).trim().toUpperCase();
+    const value = x.slice(i + 1).trim();
+    return value && !/^<redacted>$/i.test(value) && !loginKeys.includes(key);
+  });
+  const merge = header => [envParts(header).join('; '), acctParts(acct)].filter(Boolean).join('; ');
+  const accountReady = parts => /(?:^|;\\s*)IMA-TOKEN=[^;\\s]+/.test(parts) && /(?:^|;\\s*)IMA-UID=[^;\\s]+/.test(parts);
   const emit = parts => {
     console.log('%cIMA_COOKIE', 'font-weight:bold');
     console.log(parts);
     try { if (typeof copy === 'function') { copy(parts); console.log('已复制到剪贴板'); } } catch (e) {}
   };
-  const quickParts = acctParts(acct);
-  if (/IMA-TOKEN=/.test(quickParts) && /IMA-UID=/.test(quickParts)) { emit(quickParts); return 'ok'; }
-  // 兜底：本地登录态不全时，挂 XHR/fetch 钩子并触发一次请求，取页面真实发出的 x-ima-cookie。
+  // 本地登录态只有 UID/TOKEN，服务端还需要页面真实请求头里的环境字段，不能早退只复制本地部分。
   const lower = k => String(k || '').toLowerCase();
   const cap = { v: '' };
   const orig = XMLHttpRequest.prototype.setRequestHeader;
@@ -130,10 +137,24 @@ export function manualSnippet() {
   };
   const el = [...document.querySelectorAll('div,span,a,button')].find(n => (n.textContent || '').trim() === '知识库');
   if (el) el.click();
-  setTimeout(() => {
-    emit([cap.v, acctParts(acct)].filter(Boolean).join('; '));
-  }, 1500);
-  return 'ok';
+  let tries = 0;
+  const timer = setInterval(() => {
+    tries += 1;
+    acct = (() => { try { return JSON.parse(localStorage.getItem('ima-universal-local-storage-accountInfo') || '{}') || {}; } catch (e) { return {}; } })();
+    const header = envParts(cap.v);
+    const merged = merge(cap.v);
+    if (header.length && accountReady(acctParts(acct))) {
+      clearInterval(timer);
+      emit(merged);
+      return;
+    }
+    if (!cap.v && el && tries % 8 === 0) { try { el.click(); } catch (e) {} }
+    if (tries >= 32) {
+      clearInterval(timer);
+      console.error('IMA_COOKIE 抓取失败：没有同时拿到 x-ima-cookie 的环境字段和本地登录态。请在已登录的 IMA 页面保持打开、确认能点开「知识库」后重试；不要使用不完整的 Cookie。');
+    }
+  }, 250);
+  return 'waiting';
 })()`;
 }
 
@@ -231,7 +252,13 @@ export function assembleCookie(parts) {
   if (parts && parts.refreshToken) extra.push(`IMA-REFRESH-TOKEN=${encodeURIComponent(parts.refreshToken)}`);
   if (parts && parts.idType) extra.push(`UID-TYPE=${parts.idType}`);
   if (parts && parts.tokenType) extra.push(`TOKEN-TYPE=${parts.tokenType}`);
-  return [base, ...extra].filter(Boolean).join('; ');
+  // 登录态以页面本地存储的新值为准；去掉请求头里可能残留的旧登录字段，避免同名 Cookie 取到旧 Token。
+  const extraKeys = new Set(extra.map(item => item.slice(0, item.indexOf('=')).toUpperCase()));
+  const cleanBase = base.split(';').map(item => item.trim()).filter(item => {
+    const eq = item.indexOf('=');
+    return eq > 0 && !extraKeys.has(item.slice(0, eq).trim().toUpperCase());
+  }).join('; ');
+  return [cleanBase, ...extra].filter(Boolean).join('; ');
 }
 
 /** 从 opencli 输出里取出 x-ima-cookie 请求头的值。 */
