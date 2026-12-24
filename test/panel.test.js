@@ -35,6 +35,9 @@ const queuedSessionPrompts = [];
 const browserTabs = [];
 const windowOpens = [];
 let sidebarBrowserAvailable = true;
+// 宿主侧栏内置浏览器在 DOM 里是 <webview>；测试注入假的 webview 来验证读取登录态。
+let webviews = [];
+const sessionData = new Map();
 
 const json = value => ({ ok: true, status: 200, text: async () => JSON.stringify(value) });
 
@@ -96,6 +99,11 @@ async function loadPlugin() {
     window: {
       __ModuleLoader__: { load(value) { factory = value.factory; } },
       open: (url, target, features) => { windowOpens.push({ url, target, features }); return null; },
+    },
+    document: { querySelectorAll: selector => (selector === 'webview' ? webviews : []) },
+    sessionStorage: {
+      getItem: key => (sessionData.has(key) ? sessionData.get(key) : null),
+      setItem: (key, value) => { sessionData.set(key, String(value)); },
     },
     fetch: fetchMock,
     setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -607,22 +615,29 @@ test('unconfigure removes the saved connection for real', async () => {
   }
 });
 
-test('without the opencli bridge manual steps are offered', async () => {
+test('manual steps stay folded until requested, even without the opencli bridge', async () => {
   statusPayload = { state: 'tools-missing', ready: '' };
   const previous = bootstrapPayload;
   bootstrapPayload = { ...previous, bridge: { ok: false, extensionConnected: false } };
   try {
     const { views } = await loadPlugin();
-    const tree = await render(views['main'].view);
+    let tree = await render(views['main'].view);
     const buttons = buttonLabels(tree);
     assert.ok(!buttons.includes('在 DSH 浏览器中登录并导入'));
     assert.ok(!buttons.includes('完成授权'), 'the opencli capture button is gone');
-    assert.ok(buttons.includes('复制代码'));
-    assert.ok(buttons.includes('保存连接'));
+    assert.ok(!buttons.includes('复制代码'), 'the manual steps do not crowd the default view');
+    assert.ok(buttons.some(label => label.includes('手动填入 Cookie')), 'the manual fold is offered as a fallback');
+    assert.equal(descendants(tree).filter(node => node.type === 'textarea').length, 0);
+    const openManual = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('').includes('手动填入 Cookie'));
+    openManual.props.onClick();
+    tree = await render(views['main'].view);
+    const expandedButtons = buttonLabels(tree);
+    assert.ok(expandedButtons.includes('复制代码'));
+    assert.ok(expandedButtons.includes('保存连接'));
     assert.ok(!descendants(tree).some(node => node.type === 'a' && String(node.props.href || '').includes('ima.qq.com')), 'setup does not open an external IMA page');
     const labels = texts(tree);
     assert.ok(labels.some(label => label.includes('console-snippet')));
-    assert.equal(descendants(tree).filter(node => node.type === 'textarea').length, 1, 'the cookie box is visible right away');
+    assert.equal(descendants(tree).filter(node => node.type === 'textarea').length, 1, 'the cookie box is visible after expanding manual setup');
   } finally {
     bootstrapPayload = previous;
     statusPayload = { state: 'tools-visible', ready: 'ima' };
@@ -682,6 +697,10 @@ test('manual mode warns about a cookie without login state and refuses to save i
   try {
     const { views } = await loadPlugin();
     let tree = await render(views['main'].view);
+    const openManual = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('').includes('手动填入 Cookie'));
+    assert.ok(openManual);
+    openManual.props.onClick();
+    tree = await render(views['main'].view);
     const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
     key.props.onChange({ target: { value: 'sk-test' } });
     tree = await render(views['main'].view);
@@ -706,6 +725,10 @@ test('manual mode saves a pasted cookie after stripping the header prefix', asyn
   try {
     const { views } = await loadPlugin();
     let tree = await render(views['main'].view);
+    const openManual = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('').includes('手动填入 Cookie'));
+    assert.ok(openManual);
+    openManual.props.onClick();
+    tree = await render(views['main'].view);
     const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
     key.props.onChange({ target: { value: 'sk-test' } });
     tree = await render(views['main'].view);
@@ -729,12 +752,115 @@ test('manual mode says so when the console snippet has not been loaded yet', asy
   bootstrapPayload = { ...previous, bridge: { ok: false, extensionConnected: false }, manual: null };
   try {
     const { views } = await loadPlugin();
-    const tree = await render(views['main'].view);
+    let tree = await render(views['main'].view);
+    const openManual = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('').includes('手动填入 Cookie'));
+    assert.ok(openManual);
+    openManual.props.onClick();
+    tree = await render(views['main'].view);
     const labels = texts(tree);
     assert.ok(labels.some(label => label.includes('重启一次 DSH')));
     assert.equal(buttonLabels(tree).includes('复制代码'), false);
   } finally {
     bootstrapPayload = previous;
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('authorizing from the DSH browser reads the login state, fills the local cookie and saves without an AI prompt', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  saves.length = 0;
+  draftSaves.length = 0;
+  const promptStart = queuedSessionPrompts.length;
+  let executed = null;
+  webviews.push({
+    getURL: () => 'https://ima.qq.com/',
+    executeJavaScript: async (code, userGesture) => {
+      executed = { code, userGesture };
+      return JSON.stringify({
+        ok: true,
+        cookie: 'IMA-UID=42; IMA-TOKEN=tok; IMA-REFRESH-TOKEN=rt; UID-TYPE=1; TOKEN-TYPE=2',
+        source: 'header+localStorage',
+      });
+    },
+  });
+  try {
+    const { views } = await loadPlugin();
+    let tree = await render(views['main'].view);
+    const authorize = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '从内置浏览器完成授权');
+    assert.ok(authorize, 'step 3 offers in-app authorization');
+    await authorize.props.onClick();
+    assert.ok(executed, 'the host webview is read in place');
+    assert.equal(executed.userGesture, true);
+    assert.ok(executed.code.includes('ima-universal-local-storage-accountInfo'));
+    assert.ok(executed.code.includes('x-ima-cookie'));
+    assert.ok(executed.code.includes('知识库'));
+    tree = await render(views['main'].view);
+    assert.equal(queuedSessionPrompts.length, promptStart, 'no secret is sent to an AI conversation');
+    assert.equal(draftSaves.length, 0, 'the auth click does not write a draft');
+    const authorizeAfter = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '从内置浏览器完成授权');
+    assert.equal(authorizeAfter, undefined, 'once captured the button is replaced by a captured badge');
+    assert.ok(texts(tree).some(label => label.includes('Cookie 格式已填写')), 'step 2 and step 3 show done');
+    const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
+    key.props.onChange({ target: { value: 'sk-test' } });
+    tree = await render(views['main'].view);
+    const form = descendants(tree).find(node => node.type === 'form');
+    await form.props.onSubmit({ preventDefault() {} });
+    assert.equal(saves.length, 1);
+    const cookie = saves[0].env.find(item => item.key === 'IMA_COOKIE');
+    assert.equal(cookie.value, 'IMA-UID=42; IMA-TOKEN=tok; IMA-REFRESH-TOKEN=rt; UID-TYPE=1; TOKEN-TYPE=2');
+  } finally {
+    webviews.length = 0;
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('browser authorization reports a missing login instead of saving a partial cookie', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  saves.length = 0;
+  webviews.push({
+    getURL: () => 'https://ima.qq.com/',
+    executeJavaScript: async () => JSON.stringify({ ok: false, error: 'login-missing' }),
+  });
+  try {
+    const { views } = await loadPlugin();
+    let tree = await render(views['main'].view);
+    const authorize = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '从内置浏览器完成授权');
+    await authorize.props.onClick();
+    tree = await render(views['main'].view);
+    const authorizeAfter = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '从内置浏览器完成授权');
+    assert.ok(authorizeAfter, 'the button stays available for a retry');
+    assert.ok(!texts(tree).some(label => label.includes('Cookie 格式已填写')), 'nothing is marked captured without a complete login state');
+    const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
+    key.props.onChange({ target: { value: 'sk-test' } });
+    webviews.length = 0;
+    tree = await render(views['main'].view);
+    const form = descendants(tree).find(node => node.type === 'form');
+    await form.props.onSubmit({ preventDefault() {} });
+    assert.equal(saves.length, 0, 'saving is refused while the cookie is missing');
+  } finally {
+    webviews.length = 0;
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('opening the host IMA login page is remembered across panel remounts', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  sessionData.clear();
+  webviews = [];
+  try {
+    const first = await loadPlugin();
+    const firstTree = await render(first.views['main'].view);
+    const login = descendants(firstTree).find(node => node.type === 'button' && (node.children || []).join('') === '在 DSH 内置浏览器中登录');
+    await login.props.onClick();
+    assert.equal(sessionData.get('ima-guide:login-started'), '1');
+    const { views } = await loadPlugin();
+    const tree = await render(views['main'].view);
+    const labels = texts(tree);
+    assert.ok(labels.some(label => label.includes('已打开 IMA 登录页；请在浏览器里完成登录')), 'step 2 remains in progress after the panel is reopened');
+    const authorize = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '从内置浏览器完成授权');
+    assert.ok(authorize, 'step 3 authorization is available without logging in again');
+  } finally {
+    sessionData.clear();
     statusPayload = { state: 'tools-visible', ready: 'ima' };
   }
 });

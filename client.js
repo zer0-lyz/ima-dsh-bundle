@@ -10,6 +10,101 @@ window.__ModuleLoader__.load({
     const TAB_ID = '@local/ima-dsh-bundle/sidebar';
     const DIAG_KEY = 'ima-guide:diag';
     const IMA_LOGIN_URL = 'https://ima.qq.com/';
+    const IMA_LOGIN_FLAG = 'ima-guide:login-started';
+
+    // DSH 右侧内置浏览器是一个 Electron <webview>，和面板在同一个渲染进程里。
+    // 通过它在 IMA 页面里读取本地登录态，只填回本机表单/草稿，不打印、不发到对话。
+    function readLoginStarted() {
+      try { return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(IMA_LOGIN_FLAG) === '1'; } catch { return false; }
+    }
+
+    function rememberLoginStarted() {
+      try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(IMA_LOGIN_FLAG, '1'); } catch {}
+    }
+
+    function findImaWebview() {
+      if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+      let webviews = [];
+      try { webviews = Array.from(document.querySelectorAll('webview')); } catch { webviews = []; }
+      const urlOf = element => {
+        try {
+          if (element && typeof element.getURL === 'function') {
+            const value = String(element.getURL() || '');
+            if (value) return value;
+          }
+        } catch {}
+        try { return element && typeof element.getAttribute === 'function' ? String(element.getAttribute('src') || '') : ''; } catch { return ''; }
+      };
+      for (const element of webviews) {
+        const url = urlOf(element);
+        if (url.includes('ima.qq.com')) return { element, url };
+      }
+      // 刚打开还在加载时 getURL() 可能为空：退回唯一的侧栏浏览器 webview（带宿主标记）。
+      const tagged = webviews.filter(element => { try { return Boolean(element && element.dataset && element.dataset.sidebarBrowserFrame === 'webview'); } catch { return false; } });
+      if (tagged.length === 1) return { element: tagged[0], url: urlOf(tagged[0]) };
+      return null;
+    }
+
+    // 在 IMA 页面里读取本地存储的账号登录态（IMA-UID / IMA-TOKEN / IMA-REFRESH-TOKEN 等）；
+    // 不齐时像控制台脚本一样挂 XHR/fetch 钩子、点一下「知识库」取 x-ima-cookie 后拼接。
+    const IMA_WEBVIEW_PROBE = `(() => {
+  const text = value => (value === undefined || value === null ? '' : String(value));
+  const accountKey = 'ima-universal-local-storage-accountInfo';
+  const readAccount = () => { try { return JSON.parse(localStorage.getItem(accountKey) || '{}') || {}; } catch (error) { return {}; } };
+  const accountParts = account => [
+    account && (account.uid || account.userId) ? 'IMA-UID=' + text(account.uid || account.userId) : '',
+    account && account.token ? 'IMA-TOKEN=' + text(account.token) : '',
+    account && account.refreshToken ? 'IMA-REFRESH-TOKEN=' + encodeURIComponent(text(account.refreshToken)) : '',
+    account && account.idType ? 'UID-TYPE=' + text(account.idType) : '',
+    account && account.tokenType ? 'TOKEN-TYPE=' + text(account.tokenType) : '',
+  ].filter(Boolean).join('; ');
+  const complete = parts => /(?:^|;\\s*)IMA-TOKEN=[^;\\s]+/.test(parts) && /(?:^|;\\s*)IMA-UID=[^;\\s]+/.test(parts);
+  const quick = accountParts(readAccount());
+  if (complete(quick)) return Promise.resolve(JSON.stringify({ ok: true, cookie: quick, source: 'localStorage' }));
+  const cap = window.__imaDshCap || (window.__imaDshCap = { v: '' });
+  if (!window.__imaDshHooked) {
+    window.__imaDshHooked = true;
+    const lower = key => String(key || '').toLowerCase();
+    const originalHeader = XMLHttpRequest.prototype.setRequestHeader;
+    XMLHttpRequest.prototype.setRequestHeader = function (key, value) {
+      if (lower(key) === 'x-ima-cookie' && value) cap.v = String(value);
+      return originalHeader.apply(this, arguments);
+    };
+    const originalFetch = window.fetch;
+    window.fetch = function (input, init) {
+      try {
+        const headers = init && init.headers;
+        if (headers) {
+          const entries = typeof headers.entries === 'function' ? [...headers.entries()] : Object.entries(headers);
+          for (const [key, value] of entries) if (lower(key) === 'x-ima-cookie' && value) cap.v = String(value);
+        }
+        if (input && typeof input === 'object' && input.headers && typeof input.headers.forEach === 'function') {
+          input.headers.forEach((value, key) => { if (lower(key) === 'x-ima-cookie' && value) cap.v = String(value); });
+        }
+      } catch (error) {}
+      return originalFetch.apply(this, arguments);
+    };
+  }
+  cap.v = '';
+  const trigger = [...document.querySelectorAll('div,span,a,button')].find(node => (node.textContent || '').trim() === '知识库');
+  if (trigger) { try { trigger.click(); } catch (error) {} }
+  return new Promise(resolve => {
+    let tries = 0;
+    const timer = setInterval(() => {
+      tries += 1;
+      const parts = [cap.v, accountParts(readAccount())].filter(Boolean).join('; ');
+      if (cap.v && complete(parts)) {
+        clearInterval(timer);
+        resolve(JSON.stringify({ ok: true, cookie: parts, source: 'header+localStorage' }));
+        return;
+      }
+      if (tries >= 24) {
+        clearInterval(timer);
+        resolve(JSON.stringify({ ok: false, error: complete(parts) ? 'header-missing' : 'login-missing' }));
+      }
+    }, 250);
+  });
+})()`;
 
     const dictionaries = {
       zh: {
@@ -29,9 +124,15 @@ window.__ModuleLoader__.load({
         selectAll: '全选所有', clearAll: '取消全选', groupAll: '全选', groupClear: '取消',
         setup: '连接配置', setupHint: '一共 4 步，每步都标了状态；做完前 3 步再保存。',
         step1: '填 API Key', step2: '在浏览器里登录 IMA', step3: '抓取 Cookie', step4: '保存连接',
-        step2Hint: '点下面的按钮，在 DSH 右侧内置浏览器里打开 IMA 并扫码登录；登录后回到这里做第 3 步取登录态。',
+        step2Hint: '点下面的按钮，在 DSH 右侧内置浏览器里打开 IMA 并扫码登录；保持页面打开，登录后到第 3 步点「从内置浏览器完成授权」。',
         step2Doing: '已打开 IMA 登录页；请在浏览器里完成登录，再按第 3 步取登录态。',
-        step3Hint: 'DSH 内置浏览器没有开发者工具，登录态要在你自己的浏览器里取：打开 ima.qq.com → F12 → Console，粘贴下面的脚本，Cookie 会复制到剪贴板；再粘贴到下面的输入框。不要把 Cookie 发到对话中。',
+        step3Hint: '已在右侧内置浏览器登录 IMA 后，点下面的「从内置浏览器完成授权」读取登录态（保持 IMA 页面开着）；读不到时再展开「手动填入 Cookie」。Cookie 只留在本机面板和草稿里，不要发到对话中。',
+        authFromBrowser: '从内置浏览器完成授权', authBusy: '正在读取内置浏览器登录态…',
+        authNoBrowser: '没找到 DSH 内置浏览器里的 IMA 登录页：请先点第 2 步的按钮打开并登录，保持页面打开后再试。',
+        authNotLoggedIn: '内置浏览器里还没读到完整的 IMA 登录态：请确认已在右侧浏览器登录 IMA，再点一次。',
+        authHeaderMissing: '已读到本地登录信息，但没抓到请求头 x-ima-cookie；请在右侧 IMA 页面里点一下「知识库」后重试，或展开「手动填入 Cookie」。',
+        authDone: '已从内置浏览器读取登录态并填入 Cookie（未验证）；确认后点第 4 步「保存连接」。',
+        authFailed: '读取内置浏览器登录态失败：请确认右侧 IMA 页面已打开并登录，或展开「手动填入 Cookie」。',
         openBrowser: '在 DSH 内置浏览器中登录', browserOpening: '正在打开…',
         browserUnavailable: '打不开浏览器：请手动访问 https://ima.qq.com/ 登录。',
         browserOpenedExternal: 'DSH 内置浏览器不可用，已改用系统浏览器打开 IMA 登录页。',
@@ -87,9 +188,15 @@ window.__ModuleLoader__.load({
         selectAll: 'Select all', clearAll: 'Clear all', groupAll: 'All', groupClear: 'Clear',
         setup: 'Setup', setupHint: 'Four steps, each with its own status; finish the first three, then save.',
         step1: 'Paste the API key', step2: 'Sign in to IMA in your browser', step3: 'Capture the cookie', step4: 'Save the connection',
-        step2Hint: 'Press the button below to open IMA in the DSH sidebar browser and sign in there; then come back for step 3 to capture the login state.',
+        step2Hint: 'Press the button below to open IMA in the DSH sidebar browser and sign in; keep the page open, then use "Authorize from the DSH browser" in step 3.',
         step2Doing: 'The IMA login page is open. Sign in there, then capture the login state in step 3.',
-        step3Hint: 'The DSH sidebar browser has no developer tools, so capture the login state in your own browser: open ima.qq.com → F12 → Console, paste the snippet below and it copies the cookie to your clipboard. Paste it into the box below. Never send the cookie in chat.',
+        step3Hint: 'After signing in to IMA in the right sidebar browser, press "Authorize from the DSH browser" below to read the login state (keep the IMA page open); if that fails, expand "Paste cookie manually". The cookie stays in the local panel and draft only; never send it in chat.',
+        authFromBrowser: 'Authorize from the DSH browser', authBusy: 'Reading the login state from the DSH browser…',
+        authNoBrowser: 'No IMA page found in the DSH sidebar browser. Open it with the step 2 button, sign in, keep it open, then try again.',
+        authNotLoggedIn: 'No complete IMA login state was found in the DSH browser. Make sure you signed in there, then try again.',
+        authHeaderMissing: 'The local login state was found, but the x-ima-cookie request header was not captured. Click "知识库" on the IMA page and retry, or use "Paste cookie manually".',
+        authDone: 'Login state read from the DSH browser and filled into the cookie field (not verified yet). Save the connection in step 4.',
+        authFailed: 'Could not read the login state from the DSH browser. Make sure the IMA page is open and signed in, or use "Paste cookie manually".',
         openBrowser: 'Sign in in the DSH browser', browserOpening: 'Opening…',
         browserUnavailable: 'Could not open a browser. Open https://ima.qq.com/ manually and sign in.',
         browserOpenedExternal: 'The DSH sidebar browser is unavailable, so the IMA login page was opened in your default browser.',
@@ -444,8 +551,9 @@ window.__ModuleLoader__.load({
       const [aiBusy, setAiBusy] = React.useState(false);
       const [draftBusy, setDraftBusy] = React.useState(false);
       const [manualOpen, setManualOpen] = React.useState(false);
-      const [loginStarted, setLoginStarted] = React.useState(false);
+      const [loginStarted, setLoginStarted] = React.useState(readLoginStarted());
       const [browserBusy, setBrowserBusy] = React.useState(false);
+      const [authBusy, setAuthBusy] = React.useState(false);
       // 自己的连接已经存在时默认只看「已配置」，点「重新配置」才展开空表单。
       const [reconfig, setReconfig] = React.useState(false);
       // 保存时缺哪一步就标红哪一步，而不是弹一个笼统的错误。
@@ -495,12 +603,14 @@ window.__ModuleLoader__.load({
           if (browserTabReady && sidebarRight && typeof sidebarRight.openTab === 'function') {
             await sidebarRight.openTab('browser', { params: { url: IMA_LOGIN_URL } });
             setLoginStarted(true);
+            rememberLoginStarted();
             notify(t('browserNavigated'), 'success');
             return;
           }
           if (typeof window !== 'undefined' && typeof window.open === 'function') {
             window.open(IMA_LOGIN_URL, '_blank', 'noopener,noreferrer');
             setLoginStarted(true);
+            rememberLoginStarted();
             notify(t('browserOpenedExternal'), 'info');
             return;
           }
@@ -509,6 +619,39 @@ window.__ModuleLoader__.load({
           notify((error && error.message) || t('browserUnavailable'), 'danger');
         } finally {
           setBrowserBusy(false);
+        }
+      }
+
+      // 从 DSH 内置浏览器（<webview>）的 IMA 登录页读取登录态并直接填入本机 Cookie 字段；
+      // 只在本机内存/草稿里走，不上对话、不输出日志。
+      async function authorizeFromBrowser() {
+        if (authBusy) return;
+        const found = findImaWebview();
+        if (!found) { notify(t('authNoBrowser'), 'danger'); return; }
+        setAuthBusy(true);
+        try {
+          let raw;
+          try {
+            raw = await found.element.executeJavaScript(IMA_WEBVIEW_PROBE, true);
+          } catch { throw new Error(t('authFailed')); }
+          let result = null;
+          try { result = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { result = null; }
+          if (!result || result.ok !== true || typeof result.cookie !== 'string') {
+            const reason = result && result.error;
+            notify(reason === 'login-missing' ? t('authNotLoggedIn') : reason === 'header-missing' ? t('authHeaderMissing') : t('authFailed'), 'danger');
+            return;
+          }
+          const info = normalizeCookieInput(result.cookie);
+          if (!info.complete) { notify(t('authNotLoggedIn'), 'danger'); return; }
+          setForm(current => ({ ...current, cookie: info.cookie }));
+          setBlocked('');
+          setLoginStarted(true);
+          rememberLoginStarted();
+          notify(t('authDone'), 'success');
+        } catch (error) {
+          notify((error && error.message) || t('authFailed'), 'danger');
+        } finally {
+          setAuthBusy(false);
         }
       }
 
@@ -555,8 +698,6 @@ window.__ModuleLoader__.load({
       const serverPath = form.path || boot.serverPath;
       const clientId = form.client || boot.clientId;
       const bridgeOk = Boolean(boot.bridge && boot.bridge.extensionConnected);
-      // 没装 opencli（或扩展没连上）就走手动模式：打开登录页 + 控制台取 Cookie，不需要装任何东西。
-      const manualMode = !boot.loading && !bridgeOk;
       const [copied, setCopied] = React.useState(false);
       const cookieState = normalizeCookieInput(form.cookie);
       async function copySnippet() {
@@ -657,15 +798,18 @@ window.__ModuleLoader__.load({
                   draftButton()))),
             stepRow(2, state2, t('step2'),
               h('div', null,
-                h('div', { style: S.stepHint }, t('step2Hint')),
+                h('div', { style: S.stepHint }, loginStarted ? t('step2Doing') : t('step2Hint')),
+                cookieOk ? h('span', { style: S.badgeSoft }, t('captured')) : null,
                 h('button', { type: 'button', style: S.btnPrimary, disabled: browserBusy, onClick: openDshBrowser }, browserBusy ? t('browserOpening') : t('openBrowser')))),
             stepRow(3, state3, t('step3'),
               h('div', null,
                 h('div', { style: S.stepHint }, t('step3Hint')),
                 cookieOk ? h('span', { style: S.badgeSoft }, t('captured')) : null,
-                cookieOk ? null : h('div', { style: { ...S.row, marginTop: 4 } }, aiAssistButton()),
+                cookieOk ? null : h('div', { style: { ...S.row, marginTop: 4 } },
+                  h('button', { type: 'button', style: S.btnPrimary, disabled: authBusy, onClick: authorizeFromBrowser }, authBusy ? t('authBusy') : t('authFromBrowser')),
+                  aiAssistButton()),
                 h('button', { type: 'button', style: { ...S.btn, marginTop: 8 }, onClick: () => setManualOpen(!manualOpen), 'aria-expanded': manualOpen }, manualOpen ? '▾ ' : '▸ ', t('cookieManual')),
-                (manualMode || manualOpen) ? h('div', null,
+                manualOpen ? h('div', null,
                   h('div', { style: S.stepHint }, t('step3Manual')),
                   (boot.manual && boot.manual.snippet)
                     ? h('div', null,
