@@ -10,7 +10,10 @@ window.__ModuleLoader__.load({
     const TAB_ID = '@local/ima-dsh-bundle/sidebar';
     const DIAG_KEY = 'ima-guide:diag';
     const IMA_LOGIN_URL = 'https://ima.qq.com/';
+    const IMA_API_KEY_URL = 'https://ima.qq.com/agent-interface';
     const IMA_LOGIN_FLAG = 'ima-guide:login-started';
+    // 旧宿主没有 /draft/clear：用只含标记的草稿覆盖旧值，避免迁移期间残留凭据；新客户端和服务端都忽略这个标记。
+    const DRAFT_CLEARED = '__ima_dsh_setup_cleared__';
 
     // DSH 右侧内置浏览器是一个 Electron <webview>，和面板在同一个渲染进程里。
     // 通过它在 IMA 页面里读取本地登录态，只填回本机表单/草稿，不打印、不发到对话。
@@ -20,6 +23,16 @@ window.__ModuleLoader__.load({
 
     function rememberLoginStarted() {
       try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(IMA_LOGIN_FLAG, '1'); } catch {}
+    }
+    function forgetLoginStarted() {
+      try { if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(IMA_LOGIN_FLAG); } catch {}
+    }
+    // DSH 的 remote 调用以 { ok, value, error } 返回；失败不会总抛异常。
+    function remoteFailure(result) {
+      if (!result || result.ok !== false) return '';
+      const error = result.error;
+      if (typeof error === 'string') return error;
+      return error && typeof error.message === 'string' ? error.message : '';
     }
 
     function findImaWebview() {
@@ -145,10 +158,12 @@ window.__ModuleLoader__.load({
         aiStuck3: '用户卡在第 3 步「抓取 Cookie」：浏览器桥未连接时自动抓取不可用。请直接带用户走手动流程：先打开 IMA 登录页并登录；然后在 IMA 页面按 F12 → Console 粘贴下面这段脚本并回车；脚本会把完整 Cookie 复制到剪贴板；最后让用户把 Cookie 粘贴到插件侧栏第 3 步的输入框并保存。Cookie 是凭据，只能进插件本地表单，绝不能发到这个对话里。',
         aiSnippetHeading: '第 3 步的控制台脚本（不含凭据，可原样给用户）：',
         draftSave: '保存草稿', draftSaving: '保存草稿中…', draftSaved: '草稿已保存，重开面板会自动填回。',
-        removeSetup: '解除配置', removing: '解除中…', removeSetupDone: '已解除 IMA 连接，之后可以重新配置。',
+        removeSetup: '解除全部配置', removing: '正在清除…', removeSetupDone: '已解除 IMA 连接并清除本地草稿，可以重新开始配置。',
+        removeSetupHint: '会删除 ima-plugin 连接、已保存的 API Key / Cookie 和本地草稿；不会退出浏览器里的 IMA 账号。',
+        removeFailed: '解除 IMA 连接失败', localClearFailed: 'IMA 连接已解除，但本地草稿未能清除',
         stTodo: '未完成', stDoing: '进行中', stDone: '已完成', stBlocked: '还差这一步',
         blockedHint: '先把上面标成「还差这一步」的步骤做完，再保存。',
-        key: 'API Key', keyHint: '在 ima.qq.com/agent-interface 申请', keyLink: '打开 IMA 开放平台申请 API Key →', loginLink: '打开 IMA 登录页 →',
+        key: 'API Key', keyHint: '粘贴在 IMA 开放平台申请的 API Key', keyLink: '前往 IMA 开放平台获取 API Key 和 Client ID →', loginLink: '打开 IMA 登录页 →',
         path: 'server.mjs 路径', pathHint: 'server.mjs 是本插件配套的本地 IMA 桥接服务脚本，不是 IMA 官方页面上能复制的参数（那里只有 API Key / Client ID）；自动定位失败时请填它的完整路径。', pathAuto: '已自动识别', client: 'Client ID', clientAuto: '已自动读取',
         bridge: '浏览器桥', bridgeOk: '已连接', bridgeBad: '未连接', bridgeHint: '自动抓取授权需要 opencli 浏览器扩展；未连接时可展开下方「手动填入 Cookie」。',
         login: '登录授权', loginDone: '已打开登录页', capture: '完成授权', capturing: '正在抓取…', captured: 'Cookie 格式已填写，尚未验证',
@@ -165,9 +180,8 @@ window.__ModuleLoader__.load({
         needCookie: '还没有授权：先点「登录授权」，或手动填入 Cookie。',
         foreign: '已存在别的 IMA 连接，请在连接器管理器里维护；这里不会重复创建。',
         readyNote: '已有可用的 IMA 连接（{name}），这里不用再新建；需要更换请到连接器管理器。',
-        configuredNote: '连接 {name} 已保存全部配置；出于安全不显示明文。需要更换请点「重新配置」。',
+        configuredNote: '连接 {name} 已保存全部配置；出于安全不显示明文。需要重新开始请点「解除全部配置」。',
         configuredStep1: 'API Key 和 Client ID 已保存。', configuredStep2: 'IMA 登录已完成。', configuredStep3: 'x-ima-cookie 已保存。',
-        reconfigure: '重新配置', reconfigureHint: '重新配置会覆盖已保存的值，需要重新填写全部信息。', cancelReconfigure: '取消',
         saved: '连接已保存，工具就绪后即可使用。', failed: '操作失败，请到连接器管理器查看。',
         crashed: 'IMA 面板渲染失败。',
       },
@@ -209,10 +223,12 @@ window.__ModuleLoader__.load({
         aiStuck3: 'The user is stuck on step 3 (capturing the cookie): automatic capture is unavailable because the browser bridge is not connected. Walk them through the manual flow: open the IMA login page and sign in; press F12 → Console on the IMA page, paste the snippet below and press Enter; the snippet copies the full cookie to the clipboard; then have the user paste the cookie into step 3’s box in the plugin sidebar and save. The cookie is a credential: it only goes into the plugin’s local form, never into this conversation.',
         aiSnippetHeading: 'Console snippet for step 3 (no credentials; hand it to the user as-is):',
         draftSave: 'Save draft', draftSaving: 'Saving draft…', draftSaved: 'Draft saved; it will be restored next time.',
-        removeSetup: 'Unconfigure', removing: 'Removing…', removeSetupDone: 'The IMA connection was removed; you can configure it again anytime.',
+        removeSetup: 'Clear all settings', removing: 'Clearing…', removeSetupDone: 'The IMA connection and local setup draft were removed. You can start setup again.',
+        removeSetupHint: 'Deletes the ima-plugin connection, the saved API key / cookie and the local setup draft. Your IMA browser sign-in is not affected.',
+        removeFailed: 'Could not remove the IMA connection', localClearFailed: 'The IMA connection was removed, but the local setup draft could not be cleared',
         stTodo: 'To do', stDoing: 'In progress', stDone: 'Done', stBlocked: 'Still needed',
         blockedHint: 'Finish the steps marked "Still needed" above, then save.',
-        key: 'API key', keyHint: 'Request one at ima.qq.com/agent-interface', keyLink: 'Open the IMA open platform to request an API key →', loginLink: 'Open the IMA login page →',
+        key: 'API key', keyHint: 'Paste the API key from the IMA open platform', keyLink: 'Get your API key and Client ID on the IMA open platform →', loginLink: 'Open the IMA login page →',
         path: 'server.mjs path', pathHint: 'server.mjs is the local IMA bridge script bundled with this plugin — it is not a parameter you can copy from the IMA site (that page only gives an API key / Client ID). If auto-detection fails, enter its full path.', pathAuto: 'auto-detected', client: 'Client ID', clientAuto: 'auto-read',
         bridge: 'Browser bridge', bridgeOk: 'connected', bridgeBad: 'not connected', bridgeHint: 'Automatic capture needs the opencli browser extension; without it, expand "Paste cookie manually" below.',
         login: 'Authorize', loginDone: 'Login page opened', capture: 'Finish authorization', capturing: 'Capturing…', captured: 'Cookie entered; not verified',
@@ -229,9 +245,8 @@ window.__ModuleLoader__.load({
         needCookie: 'Not authorized yet: click "Authorize" or paste the cookie manually.',
         foreign: 'Another IMA connection already exists; manage it in the connector manager. Nothing is created here.',
         readyNote: 'A ready IMA connection already exists ({name}); nothing to create here. Manage it in the connector manager.',
-        configuredNote: 'Connection {name} already has everything saved; values are not shown for safety. Click "Reconfigure" to replace them.',
+        configuredNote: 'Connection {name} already has everything saved; values are not shown for safety. To start over, click "Clear all settings".',
         configuredStep1: 'API key and Client ID are saved.', configuredStep2: 'IMA sign-in is done.', configuredStep3: 'x-ima-cookie is saved.',
-        reconfigure: 'Reconfigure', reconfigureHint: 'Reconfiguring overwrites the saved values; fill in everything again.', cancelReconfigure: 'Cancel',
         saved: 'Connection saved; it works once the tools are ready.', failed: 'Operation failed; check the connector manager.',
         crashed: 'IMA panel failed to render.',
       },
@@ -245,7 +260,8 @@ window.__ModuleLoader__.load({
     // 选中态的圆点用固定蓝，和左侧会话列表的选中蓝保持一致，不随主题主色变黑。
     const ACCENT = '#2f6fed';
     const S = {
-      root: { padding: '10px 12px 16px', fontSize: 13, lineHeight: 1.5, color: 'var(--dsw-alias-label-primary,#222)', overflow: 'auto', height: '100%', boxSizing: 'border-box', minWidth: 0, overflowWrap: 'anywhere', maxWidth: 760 },
+      // 占满宿主侧栏给面板的可用宽度，不设像素上限；窄侧栏由 minWidth/overflowWrap 收拢，宽侧栏随容器伸展。
+      root: { width: '100%', padding: '10px 12px 16px', fontSize: 13, lineHeight: 1.5, color: 'var(--dsw-alias-label-primary,#222)', overflow: 'auto', height: '100%', boxSizing: 'border-box', minWidth: 0, overflowWrap: 'anywhere' },
       head: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 },
       title: { fontSize: 14, fontWeight: 600 },
       section: { borderTop: '1px solid var(--dsw-alias-border-l1,#ececec)', marginTop: 12, paddingTop: 10 },
@@ -436,6 +452,8 @@ window.__ModuleLoader__.load({
     function useConnectors() {
       const remote = remoteOf();
       const [state, setState] = React.useState({ loading: true, available: false, revision: '', servers: [] });
+      const [epoch, setEpoch] = React.useState(0);
+      const waiters = React.useRef([]);
       React.useEffect(() => {
         if (!remote || !remote.connectors || typeof remote.$stream !== 'function') { setState({ loading: false, available: false, revision: '', servers: [] }); return; }
         let active = true;
@@ -445,14 +463,26 @@ window.__ModuleLoader__.load({
             for await (const item of stream) {
               if (!active) return;
               const value = item.value;
-              setState({ loading: false, available: Boolean(value && value.available), revision: (value && value.revision) || '', servers: value && value.available && Array.isArray(value.servers) ? value.servers : [] });
+              const next = { loading: false, available: Boolean(value && value.available), revision: (value && value.revision) || '', servers: value && value.available && Array.isArray(value.servers) ? value.servers : [] };
+              setState(next);
+              for (const resolve of waiters.current.splice(0)) resolve(next);
               item.accept();
             }
-          } catch { if (active) setState({ loading: false, available: false, revision: '', servers: [] }); }
+          } catch {
+            if (active) {
+              setState({ loading: false, available: false, revision: '', servers: [] });
+              for (const resolve of waiters.current.splice(0)) resolve(null);
+            }
+          }
         })();
         return () => { active = false; void stream.dispose(); };
-      }, [remote]);
-      return state;
+      }, [remote, epoch]);
+      // 重新订阅并等待最新一行列表，供 revision 冲突后的重试使用。
+      const refresh = () => new Promise(resolve => {
+        waiters.current.push(resolve);
+        setEpoch(value => value + 1);
+      });
+      return { ...state, refresh };
     }
 
     // 工具可见性只读一次：折叠逻辑和状态卡片共用同一份，避免两个请求互相覆盖。
@@ -542,7 +572,7 @@ window.__ModuleLoader__.load({
       return prompt;
     }
 
-    function SetupCard({ connectors, notify, readyName }) {
+    function SetupCard({ connectors, notify, readyName, onRefresh }) {
       const t = useLocale();
       const remote = remoteOf();
       const [boot, setBoot] = React.useState({ loading: true, serverPath: '', clientId: '', bridge: null, manual: null });
@@ -554,8 +584,8 @@ window.__ModuleLoader__.load({
       const [loginStarted, setLoginStarted] = React.useState(readLoginStarted());
       const [browserBusy, setBrowserBusy] = React.useState(false);
       const [authBusy, setAuthBusy] = React.useState(false);
-      // 自己的连接已经存在时默认只看「已配置」，点「重新配置」才展开空表单。
-      const [reconfig, setReconfig] = React.useState(false);
+      // 解除成功后不等连接器流刷新，立刻收起已配置摘要并展示空白表单。
+      const [removed, setRemoved] = React.useState(false);
       // 保存时缺哪一步就标红哪一步，而不是弹一个笼统的错误。
       const [blocked, setBlocked] = React.useState('');
       const startAiSetup = async () => {
@@ -592,29 +622,34 @@ window.__ModuleLoader__.load({
 
       // 打开 IMA 登录页：走宿主内置的右侧栏浏览器（和「网页链接默认打开方式 = 应用内侧边栏」
       // 同一条路），全程不跳出 DSH；宿主没注册这个 tab 时才退回系统浏览器。
+      async function openSidebarBrowser(url) {
+        const read = name => (clientContext && typeof clientContext.get === 'function' ? clientContext.get(name) : null);
+        const sidebarRight = read('sidebarRight');
+        const sidebarRightTabs = read('sidebarRightTabs');
+        const browserTabReady = !!(sidebarRightTabs && typeof sidebarRightTabs.get === 'function' && sidebarRightTabs.get('browser') !== undefined);
+        if (browserTabReady && sidebarRight && typeof sidebarRight.openTab === 'function') {
+          await sidebarRight.openTab('browser', { params: { url } });
+          return 'sidebar';
+        }
+        if (typeof window !== 'undefined' && typeof window.open === 'function') {
+          window.open(url, '_blank', 'noopener,noreferrer');
+          return 'external';
+        }
+        return 'unavailable';
+      }
+
       async function openDshBrowser() {
         if (browserBusy) return;
         setBrowserBusy(true);
         try {
-          const read = name => (clientContext && typeof clientContext.get === 'function' ? clientContext.get(name) : null);
-          const sidebarRight = read('sidebarRight');
-          const sidebarRightTabs = read('sidebarRightTabs');
-          const browserTabReady = !!(sidebarRightTabs && typeof sidebarRightTabs.get === 'function' && sidebarRightTabs.get('browser') !== undefined);
-          if (browserTabReady && sidebarRight && typeof sidebarRight.openTab === 'function') {
-            await sidebarRight.openTab('browser', { params: { url: IMA_LOGIN_URL } });
+          const opened = await openSidebarBrowser(IMA_LOGIN_URL);
+          if (opened === 'sidebar' || opened === 'external') {
             setLoginStarted(true);
             rememberLoginStarted();
-            notify(t('browserNavigated'), 'success');
-            return;
           }
-          if (typeof window !== 'undefined' && typeof window.open === 'function') {
-            window.open(IMA_LOGIN_URL, '_blank', 'noopener,noreferrer');
-            setLoginStarted(true);
-            rememberLoginStarted();
-            notify(t('browserOpenedExternal'), 'info');
-            return;
-          }
-          notify(t('browserUnavailable'), 'danger');
+          if (opened === 'sidebar') notify(t('browserNavigated'), 'success');
+          else if (opened === 'external') notify(t('browserOpenedExternal'), 'info');
+          else notify(t('browserUnavailable'), 'danger');
         } catch (error) {
           notify((error && error.message) || t('browserUnavailable'), 'danger');
         } finally {
@@ -680,7 +715,8 @@ window.__ModuleLoader__.load({
             // 草稿和引导数据一起取；草稿只填空位，不覆盖用户正在输入的内容。
             const [data, draftData] = await Promise.all([api('/bootstrap'), api('/draft').catch(() => ({}))]);
             if (!active) return;
-            const draft = (draftData && draftData.draft) || {};
+            const storedDraft = (draftData && draftData.draft) || {};
+            const draft = storedDraft.path === DRAFT_CLEARED ? {} : storedDraft;
             setBoot({ loading: false, serverPath: data.serverPath || '', clientId: data.clientId || '', bridge: data.bridge || null, manual: data.manual || null });
             setForm(current => ({
               ...current,
@@ -694,6 +730,8 @@ window.__ModuleLoader__.load({
         return () => { active = false; };
       }, []);
       const own = connectors.servers.find(server => server.name === OWN_NAME);
+      const activeOwn = removed ? undefined : own;
+      React.useEffect(() => { if (removed && !own) setRemoved(false); }, [removed, own]);
       const foreign = !own && connectors.servers.some(server => isImaName(server.name) || isImaName(server.id));
       const serverPath = form.path || boot.serverPath;
       const clientId = form.client || boot.clientId;
@@ -729,19 +767,57 @@ window.__ModuleLoader__.load({
           .map(([key, value]) => ({ key, value, secret: true }));
         const draft = { name: OWN_NAME, transport: 'stdio', url: '', headers: [], command: 'node', args: [serverPath], env, cwd: '', auth: 'none', token: '', clientId: '', scope: '' };
         try {
-          const result = await remote.connectors.saveServer(draft, connectors.revision, own ? own.id : undefined);
-          if (result && result.ok === false) { notify(t('failed'), 'danger'); return; }
-        } catch { notify(t('failed'), 'danger'); }
+          const result = await remote.connectors.saveServer(draft, connectors.revision, activeOwn ? activeOwn.id : undefined);
+          const failure = remoteFailure(result);
+          if (failure) notify(failure === t('failed') ? t('failed') : `${t('failed')}：${failure}`, 'danger');
+        } catch (error) { notify(error && error.message ? `${t('failed')}：${error.message}` : t('failed'), 'danger'); }
         finally { setBusy(''); }
       }
-      // 真正删除 ima-plugin 连接（不只是展开空表单），成功后流会把卡片推回未配置状态。
+      // 一次清除：删掉 ima-plugin 连接（连同 DSH 保存的凭据引用）和本地草稿，回到初始配置表单。
       async function removeOwn() {
         if (busy || !own || !remote || !remote.connectors || !connectors.available || !connectors.revision) { notify(t('failed'), 'danger'); return; }
         setBusy('remove');
         try {
-          await remote.connectors.removeServer(own.id, connectors.revision);
-          notify(t('removeSetupDone'), 'success');
-        } catch { notify(t('failed'), 'danger'); }
+          let revision = connectors.revision;
+          let result = await remote.connectors.removeServer(own.id, revision);
+          // 原生 remote 用 { ok:false, error } 返回冲突，不抛异常；列表刚变过时自动取新 revision 重试。
+          for (let attempt = 0; attempt < 2 && result && result.ok === false && result.error && result.error.code === 'connectors/conflict'; attempt++) {
+            if (typeof connectors.refresh !== 'function') break;
+            const fresh = await Promise.race([
+              connectors.refresh(),
+              new Promise(resolve => setTimeout(() => resolve(null), 1500)),
+            ]);
+            if (!fresh || !fresh.available || !fresh.revision || fresh.revision === revision) break;
+            revision = fresh.revision;
+            result = await remote.connectors.removeServer(own.id, revision);
+          }
+          const failure = remoteFailure(result);
+          if (failure) { notify(failure === t('failed') ? t('removeFailed') : `${t('removeFailed')}：${failure}`, 'danger'); return; }
+          let localError = '';
+          try {
+            try {
+              const cleared = await api('/draft/clear', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+              if (cleared && cleared.ok === false) throw new Error(cleared.error || t('failed'));
+            } catch (clearError) {
+              // 兼容仍在运行旧版宿主进程的窗口：覆盖掉草稿里的旧 API Key / Cookie，新客户端打开时会当作空草稿。
+              const tombstone = await api('/draft/save', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: DRAFT_CLEARED }) });
+              if (tombstone && tombstone.ok === false) throw clearError;
+            }
+          } catch (error) { localError = (error && error.message) || t('failed'); }
+          forgetLoginStarted();
+          setRemoved(true);
+          setLoginStarted(false);
+          setForm({ key: '', path: boot.serverPath || '', client: boot.clientId || '', cookie: '' });
+          setBlocked('');
+          setManualOpen(false);
+          setCopied(false);
+          if (typeof onRefresh === 'function') onRefresh();
+          if (localError) notify(`${t('localClearFailed')}：${localError}`, 'danger');
+          else notify(t('removeSetupDone'), 'success');
+        } catch (error) {
+          const detail = error && error.message;
+          notify(detail ? `${t('removeFailed')}：${detail}` : t('removeFailed'), 'danger');
+        }
         finally { setBusy(''); }
       }
       // 已经有能用的 IMA 连接时不要在这里再建一条（会多出一条重复连接），只留一句说明。
@@ -762,34 +838,36 @@ window.__ModuleLoader__.load({
             stepChip(state)),
           body));
       // 已经保存过自己的连接：默认只显示「已配置」，不再摆一堆空输入框让人以为没配过。
-      if (own && !reconfig) {
+      if (activeOwn) {
         return h('div', { style: S.section },
           h('div', { style: S.sectionHead }, h('span', { style: S.sectionLabel }, t('setup'))),
-          h('div', { style: S.hint }, t('configuredNote').replace('{name}', own.name || OWN_NAME)),
+          h('div', { style: S.hint }, t('configuredNote').replace('{name}', activeOwn.name || OWN_NAME)),
           stepRow(1, 'done', t('step1'), h('div', { style: S.stepHint }, t('configuredStep1'))),
           stepRow(2, 'done', t('step2'), h('div', { style: S.stepHint }, t('configuredStep2'))),
           stepRow(3, 'done', t('step3'), h('div', { style: S.stepHint }, t('configuredStep3'))),
           stepRow(4, 'done', t('step4'),
             h('div', null,
-              h('button', { type: 'button', style: S.btn, onClick: () => setReconfig(true) }, t('reconfigure')),
-              h('button', { type: 'button', style: { ...S.btn, marginLeft: 6 }, disabled: busy === 'remove', onClick: removeOwn }, busy === 'remove' ? t('removing') : t('removeSetup')))));
+              h('div', { style: { ...S.hint, marginBottom: 6 } }, t('removeSetupHint')),
+              h('button', { type: 'button', style: S.btn, disabled: busy === 'remove', onClick: removeOwn }, busy === 'remove' ? t('removing') : t('removeSetup')))));
       }
       const step1Ok = Boolean(form.key.trim()) && Boolean(serverPath) && Boolean(clientId);
       const cookieOk = cookieState.complete;
       const state1 = step1Ok ? 'done' : (blocked === 'key' || blocked === 'path' || blocked === 'client') ? 'blocked' : 'todo';
       const state2 = cookieOk ? 'done' : loginStarted ? 'doing' : 'todo';
       const state3 = cookieOk ? 'done' : blocked === 'cookie' ? 'blocked' : 'todo';
-      const state4 = own ? 'done' : busy === 'save' ? 'doing' : 'todo';
+      const state4 = activeOwn ? 'done' : busy === 'save' ? 'doing' : 'todo';
       return h('div', { style: S.section },
         h('div', { style: S.sectionHead }, h('span', { style: S.sectionLabel }, t('setup')), aiSetupButton()),
         h('div', { style: S.hint }, t('setupHint')),
-        own ? h('div', { style: S.hint }, t('reconfigureHint')) : null,
         foreign ? h('div', { style: { ...S.warnBox, ...S.hint } }, t('foreign'))
           : h('form', { onSubmit: save },
             stepRow(1, state1, t('step1'),
               h('div', null,
                 h('label', { style: S.field }, t('key'), h('input', { type: 'password', autoComplete: 'off', value: form.key, placeholder: t('keyHint'), onChange: event => { setForm({ ...form, key: event.target.value }); setBlocked(''); }, style: S.input })),
-                h('div', { style: S.hint }, t('keyHint')),
+                h('div', { style: S.hint },
+                  // 开放平台的「获取 API Key」按钮会唤起 IMA 桌面客户端；侧栏 webview 无法完成这种外部协议跳转，
+                  // 所以这个页面固定交给系统默认浏览器打开。登录页仍使用 DSH 内置浏览器。
+                  h('a', { href: IMA_API_KEY_URL, target: '_blank', rel: 'noopener noreferrer', style: S.link }, t('keyLink'))),
                 // 识别结果回来之前不显示路径和 Client ID，避免用户看到一堆用不上的字段。
                 // 自动识别提示展示实际生效值（草稿里改过的路径/Client ID 优先于引导探测值）。
                 boot.loading ? null : h('div', null,
@@ -824,8 +902,7 @@ window.__ModuleLoader__.load({
             stepRow(4, state4, t('step4'),
               h('div', null,
                 h('div', { style: S.stepHint }, t('step4Hint')),
-                h('button', { type: 'submit', style: S.btnPrimary, disabled: Boolean(busy) }, busy === 'save' ? t('saving') : own ? t('update') : t('save')),
-                own ? h('button', { type: 'button', style: { ...S.btn, marginLeft: 6 }, disabled: Boolean(busy), onClick: () => setReconfig(false) }, t('cancelReconfigure')) : null,
+                h('button', { type: 'submit', style: S.btnPrimary, disabled: Boolean(busy) }, busy === 'save' ? t('saving') : t('save')),
                 blocked ? h('div', { style: { ...S.hint, marginTop: 6 } }, t('blockedHint')) : null))));
     }
 
@@ -848,7 +925,7 @@ window.__ModuleLoader__.load({
           h('span', { style: S.cardSummary, title: summary }, summary)),
         expanded ? h('div', null,
           h(ConnectionCard, { connectors, status, onRefresh }),
-          h(SetupCard, { connectors, notify, readyName })) : null);
+          h(SetupCard, { connectors, notify, readyName, onRefresh })) : null);
     }
 
     const GROUPS = [

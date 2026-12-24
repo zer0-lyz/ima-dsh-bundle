@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat, chmod, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readDraft, saveDraft, sanitizeDraft } from '../draft.js';
+import { clearDraft, readDraft, saveDraft, sanitizeDraft } from '../draft.js';
 
 test('sanitizeDraft keeps only known fields and drops an empty draft', () => {
   assert.deepEqual(sanitizeDraft({ key: 'sk-1', path: '/tmp/s.mjs', client: 'c1', cookie: 'IMA-TOKEN=t', extra: 'junk' }), {
@@ -30,6 +30,38 @@ test('draft save and read round-trip through the state file', async () => {
     await saveDraft({ key: 'sk-next' });
     assert.equal((await readDraft()).key, 'sk-next');
     await assert.rejects(() => saveDraft({}));
+  } finally {
+    if (previous === undefined) delete process.env.IMA_GUIDE_STATE_DIR;
+    else process.env.IMA_GUIDE_STATE_DIR = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('clearDraft deletes the saved draft and is safe to call again', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ima-draft-clear-'));
+  const previous = process.env.IMA_GUIDE_STATE_DIR;
+  process.env.IMA_GUIDE_STATE_DIR = dir;
+  try {
+    await saveDraft({ key: 'sk-local', cookie: 'IMA-TOKEN=t; IMA-UID=u' });
+    assert.ok(await readDraft());
+    await clearDraft();
+    assert.equal(await readDraft(), null);
+    await clearDraft();
+    assert.equal(await readDraft(), null);
+  } finally {
+    if (previous === undefined) delete process.env.IMA_GUIDE_STATE_DIR;
+    else process.env.IMA_GUIDE_STATE_DIR = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a cleared-draft tombstone written by an older host never resurfaces as a draft', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ima-draft-tombstone-'));
+  const previous = process.env.IMA_GUIDE_STATE_DIR;
+  process.env.IMA_GUIDE_STATE_DIR = dir;
+  try {
+    await saveDraft({ path: '__ima_dsh_setup_cleared__' });
+    assert.equal(await readDraft(), null);
   } finally {
     if (previous === undefined) delete process.env.IMA_GUIDE_STATE_DIR;
     else process.env.IMA_GUIDE_STATE_DIR = previous;

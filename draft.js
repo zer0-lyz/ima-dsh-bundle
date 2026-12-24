@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const FILE = 'ima-guide-draft.json';
+const CLEARED_MARK = '__ima_dsh_setup_cleared__';
 
 function stateDir() {
   const override = process.env.IMA_GUIDE_STATE_DIR;
@@ -41,7 +42,8 @@ export async function readDraft() {
   try {
     const data = JSON.parse(await readFile(stateFile(), 'utf8'));
     if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-    return sanitizeDraft(data);
+    const draft = sanitizeDraft(data);
+    return draft && draft.path === CLEARED_MARK ? null : draft;
   } catch (error) {
     if (error && error.code === 'ENOENT') return null;
     throw error;
@@ -63,4 +65,13 @@ export async function saveDraft(input) {
     await unlink(temp).catch(() => {});
   }
   return draft;
+}
+
+/** 清除本地配置草稿；文件本来就不存在时视为已经清除。 */
+export async function clearDraft() {
+  try {
+    await unlink(stateFile());
+  } catch (error) {
+    if (!error || error.code !== 'ENOENT') throw error;
+  }
 }

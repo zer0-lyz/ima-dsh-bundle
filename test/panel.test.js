@@ -26,9 +26,13 @@ let bootstrapPayload = {
 // 连接配置草稿：GET 返回已存草稿；POST 记录面板上报的内容。
 let draftPayload = { ok: true, draft: null };
 const draftSaves = [];
+const draftClears = [];
 // 保存连接时真正写进连接器行的草稿。
 const saves = [];
 const removals = [];
+let connectorStreamReads = 0;
+let removeResults = [];
+let draftClearStatus = 200;
 const createdSessions = [];
 const openedSessions = [];
 const queuedSessionPrompts = [];
@@ -42,6 +46,9 @@ const sessionData = new Map();
 const json = value => ({ ok: true, status: 200, text: async () => JSON.stringify(value) });
 
 async function loadPlugin() {
+  connectorStreamReads = 0;
+  removeResults = [];
+  draftClearStatus = 200;
   const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
   let factory;
   const views = {};
@@ -85,6 +92,12 @@ async function loadPlugin() {
     }
     if (path.includes('/selection')) return json({ ok: true, selections: [], selection: null, threadId: 'thread-abc', source: 'none' });
     if (path.includes('/bootstrap')) return json(bootstrapPayload);
+    if (path.includes('/draft/clear')) {
+      draftClears.push({ options });
+      if (draftClearStatus >= 400) return { ok: false, status: draftClearStatus, statusText: 'Not Found', text: async () => 'not found' };
+      draftPayload = { ok: true, draft: null };
+      return json({ ok: true });
+    }
     if (path.includes('/draft/save')) {
       const body = options && options.body ? JSON.parse(options.body) : {};
       draftSaves.push(body);
@@ -104,6 +117,7 @@ async function loadPlugin() {
     sessionStorage: {
       getItem: key => (sessionData.has(key) ? sessionData.get(key) : null),
       setItem: (key, value) => { sessionData.set(key, String(value)); },
+      removeItem: key => { sessionData.delete(key); },
     },
     fetch: fetchMock,
     setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -120,11 +134,12 @@ async function loadPlugin() {
     connectors: {
       watchServers() {},
       saveServer: async draft => { saves.push(draft); return { ok: true }; },
-      removeServer: async (id, revision) => { removals.push({ id, revision }); },
+      removeServer: async (id, revision) => { removals.push({ id, revision }); return removeResults.shift() || { ok: true }; },
     },
     $stream() {
+      const revision = `revision-${++connectorStreamReads}`;
       return {
-        async *[Symbol.asyncIterator]() { yield { value: { available: true, revision: 'revision-1', servers: connectorServers }, accept() {} }; },
+        async *[Symbol.asyncIterator]() { yield { value: { available: true, revision, servers: connectorServers }, accept() {} }; },
         async dispose() {},
       };
     },
@@ -193,6 +208,7 @@ function expand(node, store) {
     current = store.get(node.type);
     current.index = 0;
     current.effectIndex = 0;
+    current.refIndex = 0;
     return expand(node.type(node.props || {}), store);
   }
   return { ...node, children: (node.children || []).map(child => expand(child, store)) };
@@ -205,6 +221,7 @@ function renderOnce(view, props) {
   current = stores.get(view);
   current.index = 0;
   current.effectIndex = 0;
+  current.refIndex = 0;
   return expand(view(props || {}), stores);
 }
 
@@ -245,6 +262,15 @@ test('registers the left entry, the main panel and the right sidebar tab', async
   assert.equal(rightTabs.length, 1);
   assert.equal(rightTabs[0].id, '@local/ima-dsh-bundle/sidebar');
   assert.ok(Array.isArray(rightTabs[0].guide) && rightTabs[0].guide.length > 0);
+});
+
+test('panel fills the available sidebar width instead of stopping at a pixel cap', async () => {
+  const { views } = await loadPlugin();
+  const tree = await render(views['main'].view);
+  const root = descendants(tree).find(node => node.props && node.props.style && node.props.style.overflow === 'auto' && node.props.style.height === '100%');
+  assert.ok(root, 'panel root exists');
+  assert.equal(root.props.style.width, '100%');
+  assert.equal(Object.prototype.hasOwnProperty.call(root.props.style, 'maxWidth'), false, 'no fixed maximum width limits the panel');
 });
 
 test('panel shows the connection card, the knowledge bases and the current conversation', async () => {
@@ -424,6 +450,19 @@ test('setup asks only for the API key while path and client id are being detecte
   assert.equal(inputs[0].props.type, 'password');
 });
 
+test('step 1 opens the IMA open platform in the default browser for client-app handoff', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const { views } = await loadPlugin();
+  const tree = await render(views['main'].view);
+  const links = descendants(tree).filter(node => node.type === 'a' && node.props.href === 'https://ima.qq.com/agent-interface');
+  assert.equal(links.length, 1);
+  assert.equal(links[0].props.target, '_blank', 'the system browser opens the page, not the sidebar webview');
+  assert.match(links[0].props.rel, /noopener/);
+  assert.match(links[0].props.rel, /noreferrer/);
+  assert.ok((links[0].children || []).join('').includes('获取 API Key 和 Client ID'));
+  assert.equal(descendants(tree).some(node => node.type === 'button' && (node.children || []).join('').includes('获取 API Key 和 Client ID')), false, 'the API-key entry is not routed through the embedded browser');
+});
+
 test('one-click setup starts a fresh conversation with a non-secret prompt', async () => {
   statusPayload = { state: 'tools-missing', ready: '' };
   const startIndex = createdSessions.length;
@@ -568,7 +607,7 @@ test('panel header shows the plugin version', async () => {
   assert.ok(labels.includes('v0.1.0'));
 });
 
-test('an already saved connection shows the configured summary instead of empty fields', async () => {
+test('an already saved connection shows one clear reset action instead of editable fields', async () => {
   statusPayload = { state: 'tools-visible', ready: 'ima-plugin' };
   connectorServers = [{ id: 'srv-1', name: 'ima-plugin', state: 'on' }];
   try {
@@ -582,36 +621,137 @@ test('an already saved connection shows the configured summary instead of empty 
     assert.ok(labels.some(label => label.includes('已保存全部配置')));
     assert.equal(descendants(tree).filter(node => node.type === 'input').length, 0, 'no empty inputs for a saved connection');
     assert.equal(labels.filter(label => label === '未完成').length, 0, 'saved steps are not shown as to-do');
-    const reconfigure = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '重新配置');
-    assert.ok(reconfigure, 'a reconfigure action is offered');
-    reconfigure.props.onClick();
-    tree = await render(views['main'].view);
-    labels = texts(tree);
-    assert.equal(descendants(tree).filter(node => node.type === 'input' && node.props.type === 'password').length, 1, 'reconfiguring brings the form back');
-    assert.ok(labels.some(label => label.includes('重新配置会覆盖已保存的值')));
-    assert.ok(buttonLabels(tree).includes('取消'));
+    assert.equal(buttonLabels(tree).includes('重新配置'), false, 'there is no separate in-place reconfigure mode');
+    assert.equal(buttonLabels(tree).filter(label => label === '解除全部配置').length, 1);
+    assert.ok(labels.some(label => label.includes('已保存的 API Key / Cookie 和本地草稿')));
   } finally {
     connectorServers = [];
     statusPayload = { state: 'tools-visible', ready: 'ima' };
   }
 });
 
-test('unconfigure removes the saved connection for real', async () => {
+test('clear all settings removes the saved connection and draft, then returns to a fresh form', async () => {
   statusPayload = { state: 'tools-visible', ready: 'ima-plugin' };
   connectorServers = [{ id: 'srv-1', name: 'ima-plugin', state: 'on' }];
+  sessionData.set('ima-guide:login-started', '1');
   try {
     const { views } = await loadPlugin();
+    const removalStart = removals.length;
+    const clearStart = draftClears.length;
     let tree = await render(views['main'].view);
     const head = descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接'));
     head.props.onClick();
     tree = await render(views['main'].view);
-    const remove = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '解除配置');
-    assert.ok(remove, 'the unconfigure action is offered next to reconfigure');
+    const remove = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '解除全部配置');
+    assert.ok(remove, 'the clear-all action is offered');
     await remove.props.onClick();
-    assert.deepEqual(removals, [{ id: 'srv-1', revision: 'revision-1' }]);
+    assert.deepEqual(removals.slice(removalStart), [{ id: 'srv-1', revision: 'revision-1' }]);
+    assert.equal(draftClears.length, clearStart + 1, 'the local setup draft is cleared too');
+    assert.equal(sessionData.has('ima-guide:login-started'), false, 'the old login progress marker is cleared');
+    tree = await render(views['main'].view);
+    assert.ok(texts(tree).some(label => label.includes('已解除 IMA 连接并清除本地草稿')));
+    assert.ok(buttonLabels(tree).includes('保存连接'), 'the empty setup form is back immediately');
+    assert.equal(descendants(tree).filter(node => node.type === 'input' && node.props.type === 'password').length, 1);
   } finally {
     connectorServers = [];
     statusPayload = { state: 'tools-visible', ready: 'ima' };
+    sessionData.delete('ima-guide:login-started');
+  }
+});
+
+test('clear all settings retries with the refreshed DSH revision after a conflict', async () => {
+  statusPayload = { state: 'tools-visible', ready: 'ima-plugin' };
+  connectorServers = [{ id: 'srv-1', name: 'ima-plugin', state: 'on' }];
+  try {
+    const { views } = await loadPlugin();
+    const removalStart = removals.length;
+    let tree = await render(views['main'].view);
+    descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接')).props.onClick();
+    tree = await render(views['main'].view);
+    const remove = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '解除全部配置');
+    removeResults.push({ ok: false, error: { code: 'connectors/conflict', message: 'connector rows changed' } });
+    const clicked = remove.props.onClick();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await render(views['main'].view);
+    await clicked;
+    tree = await render(views['main'].view);
+    assert.deepEqual(removals.slice(removalStart), [
+      { id: 'srv-1', revision: 'revision-1' },
+      { id: 'srv-1', revision: 'revision-2' },
+    ]);
+    assert.ok(texts(tree).some(label => label.includes('已解除 IMA 连接并清除本地草稿')));
+    assert.ok(buttonLabels(tree).includes('保存连接'));
+  } finally {
+    connectorServers = [];
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('a DSH ok:false removal result is shown as an error and keeps the connection intact', async () => {
+  statusPayload = { state: 'tools-visible', ready: 'ima-plugin' };
+  connectorServers = [{ id: 'srv-1', name: 'ima-plugin', state: 'on' }];
+  try {
+    const { views } = await loadPlugin();
+    const removalStart = removals.length;
+    const clearStart = draftClears.length;
+    let tree = await render(views['main'].view);
+    descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接')).props.onClick();
+    tree = await render(views['main'].view);
+    const remove = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '解除全部配置');
+    removeResults.push({ ok: false, error: { code: 'connectors/refused', message: 'the server row is still running' } });
+    await remove.props.onClick();
+    tree = await render(views['main'].view);
+    assert.deepEqual(removals.slice(removalStart), [{ id: 'srv-1', revision: 'revision-1' }]);
+    assert.equal(draftClears.length, clearStart, 'a failed removal must not clear the draft');
+    const labels = texts(tree);
+    assert.ok(labels.some(label => label.includes('解除 IMA 连接失败')), 'the failure is not reported as success');
+    assert.ok(labels.some(label => label.includes('the server row is still running')), 'the underlying DSH error is shown');
+    assert.equal(labels.some(label => label.includes('已解除 IMA 连接')), false);
+    assert.ok(buttonLabels(tree).includes('解除全部配置'));
+    assert.equal(buttonLabels(tree).includes('保存连接'), false);
+  } finally {
+    connectorServers = [];
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('clear all settings also scrubs the draft on a host without /draft/clear', async () => {
+  statusPayload = { state: 'tools-visible', ready: 'ima-plugin' };
+  connectorServers = [{ id: 'srv-1', name: 'ima-plugin', state: 'on' }];
+  try {
+    const { views } = await loadPlugin();
+    draftClearStatus = 404;
+    const saveStart = draftSaves.length;
+    let tree = await render(views['main'].view);
+    descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接')).props.onClick();
+    tree = await render(views['main'].view);
+    const remove = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '解除全部配置');
+    await remove.props.onClick();
+    tree = await render(views['main'].view);
+    assert.deepEqual(draftSaves.slice(saveStart), [{ path: '__ima_dsh_setup_cleared__' }]);
+    const labels = texts(tree);
+    assert.ok(labels.some(label => label.includes('已解除 IMA 连接并清除本地草稿')));
+    assert.ok(buttonLabels(tree).includes('保存连接'));
+    const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
+    assert.equal(key.props.value, '', 'old input is blank on the fresh form');
+  } finally {
+    connectorServers = [];
+    statusPayload = { state: 'tools-visible', ready: 'ima' };
+  }
+});
+
+test('a cleared-draft tombstone is ignored when the panel loads', async () => {
+  statusPayload = { state: 'tools-missing', ready: '' };
+  const previousDraft = draftPayload;
+  draftPayload = { ok: true, draft: { path: '__ima_dsh_setup_cleared__' } };
+  try {
+    const { views } = await loadPlugin();
+    const tree = await render(views['main'].view);
+    const inputs = descendants(tree).filter(node => node.type === 'input' || node.type === 'textarea');
+    assert.equal(inputs.some(node => node.props.value === '__ima_dsh_setup_cleared__'), false);
+    assert.equal(inputs.find(node => node.type === 'input' && node.props.type === 'password').props.value, '');
+  } finally {
+    draftPayload = previousDraft;
   }
 });
 
@@ -634,7 +774,8 @@ test('manual steps stay folded until requested, even without the opencli bridge'
     const expandedButtons = buttonLabels(tree);
     assert.ok(expandedButtons.includes('复制代码'));
     assert.ok(expandedButtons.includes('保存连接'));
-    assert.ok(!descendants(tree).some(node => node.type === 'a' && String(node.props.href || '').includes('ima.qq.com')), 'setup does not open an external IMA page');
+    const links = descendants(tree).filter(node => node.type === 'a' && String(node.props.href || '').includes('ima.qq.com'));
+    assert.deepEqual(links.map(node => node.props.href), ['https://ima.qq.com/agent-interface'], 'only the API-key help link goes to the system browser; login uses a host button');
     const labels = texts(tree);
     assert.ok(labels.some(label => label.includes('console-snippet')));
     assert.equal(descendants(tree).filter(node => node.type === 'textarea').length, 1, 'the cookie box is visible after expanding manual setup');
@@ -650,11 +791,12 @@ test('login opens IMA in the host sidebar browser without creating an AI convers
   try {
     const { views } = await loadPlugin();
     const tree = await render(views['main'].view);
-    assert.ok(!descendants(tree).some(node => node.type === 'a' && String(node.props.href || '').includes('ima.qq.com')));
+    assert.equal(descendants(tree).some(node => node.type === 'a' && /^https:\/\/ima\.qq\.com\/?$/.test(String(node.props.href || ''))), false, 'the login page is not an external link');
     const button = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '在 DSH 内置浏览器中登录');
     assert.ok(button);
     const tabStart = browserTabs.length;
     const callStart = calls.length;
+    const openStart = windowOpens.length;
     await button.props.onClick();
     assert.equal(browserTabs.length, tabStart + 1, 'exactly one sidebar tab is opened');
     assert.equal(browserTabs[tabStart].kind, 'browser');
@@ -662,7 +804,7 @@ test('login opens IMA in the host sidebar browser without creating an AI convers
     assert.deepEqual(Object.keys(opened), ['params'], 'only params is passed to the host sidebar browser');
     assert.equal(opened.params.url, 'https://ima.qq.com/');
     assert.ok(!calls.slice(callStart).some(item => item.path.includes('/api/bcdp/')), 'the panel never drives the agent CDP browser');
-    assert.equal(windowOpens.length, 0, 'nothing is opened in the system browser');
+    assert.equal(windowOpens.length, openStart, 'nothing is opened in the system browser');
     assert.equal(createdSessions.length, startIndex);
   } finally {
     draftPayload = { ok: true, draft: null };
