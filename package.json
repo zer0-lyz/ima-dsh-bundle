@@ -1,6 +1,6 @@
 {
   "name": "ima-dsh-bundle",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": false,
   "type": "module",
   "description": "IMA 连接面板 —— 侧栏里登录授权、填一个 API Key 即可连上 IMA 知识库，并检查工具是否就绪",

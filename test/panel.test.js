@@ -935,29 +935,29 @@ test('authorizing from the DSH browser reads the login state, fills the local co
     assert.equal(executed.userGesture, true);
     assert.ok(executed.code.includes('ima-universal-local-storage-accountInfo'));
     assert.ok(executed.code.includes('x-ima-cookie'));
-    assert.ok(executed.code.includes('知识库'));
+    assert.ok(executed.code.includes('Headers.prototype.set'), 'the probe hooks Headers.set to catch auth headers set inside wrappers');
+    assert.ok(!executed.code.includes('trigger.click'), 'the probe never clicks a navigation link that would open a duplicate tab');
     // 真正执行一次面板注入页面的探针：只有请求头环境字段和本地账号字段都齐了才拼接返回。
     let probeTick = null;
     let probeCleared = false;
     const probeStorage = new Map([
       ['ima-universal-local-storage-accountInfo', JSON.stringify({ uid: '42', token: 'tok', refreshToken: 'rt', idType: '1', tokenType: '2' })],
     ]);
-    const probeTrigger = { textContent: '知识库', clicks: 0, click() { this.clicks += 1; } };
     class ProbeXHR { setRequestHeader() {} }
+    class ProbeHeaders { constructor() {} set() {} append() {} }
     const probeWindow = { fetch: async () => ({}) };
     const probeContext = {
       window: probeWindow,
       XMLHttpRequest: ProbeXHR,
+      Headers: ProbeHeaders,
       fetch: async () => ({}),
       localStorage: { getItem: key => (probeStorage.has(key) ? probeStorage.get(key) : null) },
-      document: { querySelectorAll: () => [probeTrigger] },
       console: { log() {}, error() {} },
       encodeURIComponent,
       setInterval: fn => { probeTick = fn; return 1; },
       clearInterval: () => { probeCleared = true; },
     };
     const probePromise = vm.runInNewContext(executed.code, probeContext);
-    assert.equal(probeTrigger.clicks, 1, 'the probe clicks once to trigger the page request');
     assert.ok(probeTick, 'the probe polls for the request header');
     probeTick();
     assert.equal(probeCleared, false, 'localStorage alone never resolves the probe');
@@ -1010,7 +1010,7 @@ test('browser authorization refuses an account-only cookie without the request-h
     const authorizeAfter = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '从内置浏览器完成授权');
     assert.ok(authorizeAfter, 'the button stays available for a retry');
     assert.ok(!texts(tree).some(label => label.includes('Cookie 格式已填写')), 'account-only data must not be marked captured');
-    assert.ok(texts(tree).some(label => label.includes('没抓到请求头 x-ima-cookie')), 'the user is told that the environment fields were missing');
+    assert.ok(texts(tree).some(label => label.includes('还没等到带 x-ima-cookie 的请求')), 'the user is told that the environment fields were missing');
     const key = descendants(tree).find(node => node.type === 'input' && node.props.type === 'password');
     key.props.onChange({ target: { value: 'sk-test' } });
     tree = await render(views['main'].view);

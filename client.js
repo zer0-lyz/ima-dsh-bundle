@@ -111,10 +111,19 @@ window.__ModuleLoader__.load({
       } catch (error) {}
       return originalFetch.apply(this, arguments);
     };
+    // Headers.prototype.set/append：IMA 的 ky/fetch 包装器会在 Request headers 上 set auth 头，
+    // 在原型层拦截可确保即使 fetch 已被提前捕获也能抓到。
+    const origHeadersSet = Headers.prototype.set;
+    Headers.prototype.set = function (key, value) {
+      if (lower(key) === 'x-ima-cookie' && value) cap.v = String(value);
+      return origHeadersSet.apply(this, arguments);
+    };
+    const origHeadersAppend = Headers.prototype.append;
+    Headers.prototype.append = function (key, value) {
+      if (lower(key) === 'x-ima-cookie' && value) cap.v = String(value);
+      return origHeadersAppend.apply(this, arguments);
+    };
   }
-  cap.v = '';
-  const trigger = [...document.querySelectorAll('div,span,a,button')].find(node => (node.textContent || '').trim() === '知识库');
-  if (trigger) { try { trigger.click(); } catch (error) {} }
   return new Promise(resolve => {
     let tries = 0;
     const timer = setInterval(() => {
@@ -125,7 +134,6 @@ window.__ModuleLoader__.load({
         resolve(JSON.stringify({ ok: true, cookie: merge(cap.v), source: 'header+localStorage' }));
         return;
       }
-      if (trigger && tries % 8 === 0) { try { trigger.click(); } catch (error) {} }
       if (tries >= 32) {
         clearInterval(timer);
         resolve(JSON.stringify({ ok: false, error: accountReady(account) ? 'header-missing' : 'login-missing' }));
@@ -154,11 +162,11 @@ window.__ModuleLoader__.load({
         step1: '填 API Key', step2: '在浏览器里登录 IMA', step3: '抓取 Cookie', step4: '保存连接',
         step2Hint: '点下面的按钮，在 DSH 右侧内置浏览器里打开 IMA 并扫码登录；保持页面打开，登录后到第 3 步点「从内置浏览器完成授权」。',
         step2Doing: '已打开 IMA 登录页；请在浏览器里完成登录，再按第 3 步取登录态。',
-        step3Hint: '已在右侧内置浏览器登录 IMA 后，点下面的「从内置浏览器完成授权」读取登录态（保持 IMA 页面开着）；读不到时再展开「手动填入 Cookie」。Cookie 只留在本机面板和草稿里，不要发到对话中。',
+        step3Hint: '点「完成授权」→ 若提示没抓到，去右侧 IMA 页面做任一操作（点进一个知识库 / 刷新 / 发消息都行）→ 回来再点一次即可。Cookie 只留在本机面板和草稿里，不要发到对话中。',
         authFromBrowser: '从内置浏览器完成授权', authBusy: '正在读取内置浏览器登录态…',
         authNoBrowser: '没找到 DSH 内置浏览器里的 IMA 登录页：请先点第 2 步的按钮打开并登录，保持页面打开后再试。',
         authNotLoggedIn: '内置浏览器里还没读到完整的 IMA 登录态：请确认已在右侧浏览器登录 IMA，再点一次。',
-        authHeaderMissing: '已读到本地登录信息，但没抓到请求头 x-ima-cookie；请在右侧 IMA 页面里点一下「知识库」后重试，或展开「手动填入 Cookie」。',
+        authHeaderMissing: '钩子已就绪，但还没等到带 x-ima-cookie 的请求。去右侧 IMA 页面做任一操作（点进一个知识库 / 刷新 / 发消息），然后回来再点一次本按钮。',
         authDone: '已从内置浏览器读取登录态并填入 Cookie（未验证）；确认后点第 4 步「保存连接」。',
         authFailed: '读取内置浏览器登录态失败：请确认右侧 IMA 页面已打开并登录，或展开「手动填入 Cookie」。',
         openBrowser: '在 DSH 内置浏览器中登录', browserOpening: '正在打开…',
@@ -219,11 +227,11 @@ window.__ModuleLoader__.load({
         step1: 'Paste the API key', step2: 'Sign in to IMA in your browser', step3: 'Capture the cookie', step4: 'Save the connection',
         step2Hint: 'Press the button below to open IMA in the DSH sidebar browser and sign in; keep the page open, then use "Authorize from the DSH browser" in step 3.',
         step2Doing: 'The IMA login page is open. Sign in there, then capture the login state in step 3.',
-        step3Hint: 'After signing in to IMA in the right sidebar browser, press "Authorize from the DSH browser" below to read the login state (keep the IMA page open); if that fails, expand "Paste cookie manually". The cookie stays in the local panel and draft only; never send it in chat.',
+        step3Hint: 'Click "Authorize" → if it says the header was not captured, do any action on the IMA page (open a KB / refresh / send a message) → come back and click again. The cookie stays in the local panel and draft only; never send it in chat.',
         authFromBrowser: 'Authorize from the DSH browser', authBusy: 'Reading the login state from the DSH browser…',
         authNoBrowser: 'No IMA page found in the DSH sidebar browser. Open it with the step 2 button, sign in, keep it open, then try again.',
         authNotLoggedIn: 'No complete IMA login state was found in the DSH browser. Make sure you signed in there, then try again.',
-        authHeaderMissing: 'The local login state was found, but the x-ima-cookie request header was not captured. Click "知识库" on the IMA page and retry, or use "Paste cookie manually".',
+        authHeaderMissing: 'Hook is ready but no x-ima-cookie request arrived yet. Do any action on the IMA page (open a KB / refresh / send a message), then click this button again.',
         authDone: 'Login state read from the DSH browser and filled into the cookie field (not verified yet). Save the connection in step 4.',
         authFailed: 'Could not read the login state from the DSH browser. Make sure the IMA page is open and signed in, or use "Paste cookie manually".',
         openBrowser: 'Sign in in the DSH browser', browserOpening: 'Opening…',
