@@ -20,7 +20,11 @@ export class StdioServerTransport {
   _processBuffer() {
     while (this._buffer) {
       const index = this._buffer.indexOf('\n');
-      if (index === -1) return;
+      if (index === -1) {
+        if (this._buffer.length > 2*1024*1024) { this._buffer=null; this.onerror?.(new Error("MCP input exceeds size limit")); }
+        return;
+      }
+      if (index > 2*1024*1024) {this._buffer=this._buffer.subarray(index+1);this.onerror?.(new Error("MCP input exceeds size limit"));continue;}
       const line = this._buffer.toString('utf8', 0, index).replace(/\r$/, '');
       this._buffer = this._buffer.subarray(index + 1);
       if (!line.trim()) continue;
@@ -28,7 +32,7 @@ export class StdioServerTransport {
         const message = JSON.parse(line);
         this.onmessage && this.onmessage(message);
       } catch (error) {
-        this.onerror && this.onerror(error);
+        this.onerror && this.onerror(new Error("Invalid MCP JSON message"));
       }
     }
   }

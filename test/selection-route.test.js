@@ -12,7 +12,7 @@ test('selection route returns successful saved multi-selection and supports clea
   const routes = new Map();
   const tools = new Map();
   const ctx = {
-    tools: { register(tool) { tools.set(tool.name, tool); return () => {}; } },
+    tools: { register(tool) { tools.set(tool.name, tool); return () => {}; }, get(name){return name.startsWith('mcp__ima__')?{name}:undefined;}, async execute(){return {results:[{result:{content:[{type:'text',text:JSON.stringify({knowledge_bases:[{id:'a',basic_info:{name:'A'}},{id:'b',basic_info:{name:'B'}}]})}]}}]};} },
     effect(fn) { fn(); },
     get(name) {
       return name === 'connection' ? { fetch: { register(route) { routes.set(route.path, route); return () => {}; } } } : undefined;
@@ -39,10 +39,10 @@ test('selection route returns successful saved multi-selection and supports clea
     await assert.rejects(selected.execute({}, {}), /calling conversation/);
     const missing = await routes.get('/api/ima-guide/selection').fetch(new Request('http://localhost/api/ima-guide/selection'));
     assert.equal(missing.status, 400);
-    const missingPost = await route.fetch(new Request('http://localhost/api/ima-guide/selection/set', { method: 'POST', body: JSON.stringify({ selections: [{ id: 'x' }] }) }));
+    const missingPost = await route.fetch(new Request('http://localhost/api/ima-guide/selection/set', { method: 'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ selections: [{ id: 'x' }] }) }));
     assert.equal(missingPost.status, 400);
     for (const invalid of [{ threadId: 'thread-a' }, { threadId: 'thread-a', selections: 'bad' }, { threadId: 'thread-a', selections: [{ title: 'missing id' }] }, { threadId: 'thread-a', selection: [] }]) {
-      const response = await route.fetch(new Request('http://localhost/api/ima-guide/selection/set', { method: 'POST', body: JSON.stringify(invalid) }));
+      const response = await route.fetch(new Request('http://localhost/api/ima-guide/selection/set', { method: 'POST', headers:{'content-type':'application/json'}, body: JSON.stringify(invalid) }));
       assert.equal(response.status, 400);
       assert.deepEqual((await selected.execute({}, { agent: { id: 'thread-a' } })).selections.map(item => item.id), ['a', 'b'], 'invalid writes do not clear the existing scope');
     }

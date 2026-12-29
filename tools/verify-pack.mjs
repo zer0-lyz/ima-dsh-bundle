@@ -46,7 +46,7 @@ try {
     }
   }
   await mkdir(env.HOME);
-  const pluginSmoke = `import assert from 'node:assert/strict'; import {apply} from './index.js'; const tools=[],skills=[],routes=[]; apply({effect:f=>f(),get:k=>k==='skills'?{register:s=>{skills.push(s.name);return()=>{}}}:k==='connection'?{fetch:{register:r=>{routes.push(r.path);return()=>{}}}}:undefined,tools:{register:t=>{tools.push(t.name);return()=>{}}}}); assert.deepEqual(tools,['ima_dsh_status','ima_selected_knowledge_base']); assert.ok(skills.includes('ima-knowledge-rag')); assert.ok(routes.includes('/api/ima-guide/selection'));`;
+  const pluginSmoke = `import assert from 'node:assert/strict'; import {apply} from './index.js'; const tools=[],skills=[],routes=[]; apply({effect:f=>f(),get:k=>k==='skills'?{register:s=>{skills.push(s.name);return()=>{}}}:k==='connection'?{fetch:{register:r=>{routes.push(r.path);return()=>{}}}}:undefined,tools:{register:t=>{tools.push(t.name);return()=>{}}}}); assert.deepEqual(tools,['ima_dsh_status','ima_selected_knowledge_base','ima_ask_with_sources']); assert.ok(skills.includes('ima-knowledge-rag')); assert.ok(routes.includes('/api/ima-guide/selection')); assert.ok(routes.includes('/api/ima-guide/workspace')&&routes.includes('/api/ima-guide/workspace/evidence')&&routes.includes('/api/ima-guide/skill/sync'));`;
   run(process.execPath, ['--input-type=module', '-e', pluginSmoke], { cwd: packageDir, env });
   const isolationSmoke = `import assert from 'node:assert/strict'; import {setSelection,getSelection} from './selection.js'; import {saveDraft,readDraft,clearDraft} from './draft.js'; const original = process.env.DSH_HOME; await setSelection('same-id',[{id:'synthetic-a'}]); await saveDraft({path:'synthetic-a'}); process.env.DSH_HOME=original+'-b'; assert.equal((await getSelection('same-id')).selection,null); assert.equal(await readDraft(),null); await setSelection('same-id',[{id:'synthetic-b'}]); await saveDraft({path:'synthetic-b'}); await setSelection('same-id',[]); await clearDraft(); process.env.DSH_HOME=original; assert.equal((await getSelection('same-id')).selection.id,'synthetic-a'); assert.equal((await readDraft()).path,'synthetic-a');`;
   run(process.execPath, ['--input-type=module', '-e', isolationSmoke], { cwd: packageDir, env });
@@ -57,7 +57,7 @@ try {
   const responses = run(process.execPath, ['bridge/server.mjs'], { cwd: packageDir, env, input: bridgeInput }).trim().split(/\r?\n/).map(x => JSON.parse(x));
   assert.ok(responses.find(x => x.id === 1)?.result?.serverInfo);
   const tools = responses.find(x => x.id === 2)?.result?.tools?.map(t => t.name) || [];
-  assert.ok(tools.includes('ask_knowledge_base') && tools.includes('list_knowledge_bases_full'));
+  assert.ok(tools.includes('ask_knowledge_base') && tools.includes('list_knowledge_bases_full') && tools.includes('preview_knowledge_file') && tools.includes('search_knowledge') && tools.includes('list_knowledge_files'));
   const digest = createHash('sha256').update(await readFile(archive)).digest('hex');
   console.log(`${manifest.name}@${manifest.version}: packed modules, syntax, mock registration, state isolation and isolated MCP handshake passed (${tools.length} tools).`);
   console.log(`SHA-256 ${digest}`);

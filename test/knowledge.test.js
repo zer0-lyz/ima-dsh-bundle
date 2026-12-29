@@ -8,7 +8,7 @@ const entry = (overrides) => ({
   openapi_knowledge_base_id: 'openapi-1',
   type: 1,
   new_type: 1002,
-  basic_info: { name: 'Lin的知识库', description: '自建', knowledge_total_size: 12, knowledge_base_status_toast: '今天', creator: { nickname: 'Lin' } },
+  basic_info: { name: '示例自建知识库', description: '自建', knowledge_total_size: 12, knowledge_base_status_toast: '今天', creator: { nickname: '示例用户' } },
   member_info: { member_count: 1 },
   ...overrides,
 });
@@ -36,7 +36,7 @@ test('parseKnowledgeBases reads the real list_knowledge_bases_full shape', () =>
   assert.equal(items[0].openapiId, 'openapi-1');
   assert.equal(items[0].docs, 12);
   assert.equal(items[0].updated, '今天');
-  assert.equal(items[0].creator, 'Lin');
+  assert.equal(items[0].creator, '示例用户');
   assert.equal(items[1].title, '深证信（巨潮）公告库');
   assert.equal(items[2].id, 'openapi-3');
   assert.equal(items[2].askId, null);

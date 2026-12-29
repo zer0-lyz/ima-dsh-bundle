@@ -8,7 +8,7 @@ const BRIDGE = fileURLToPath(new URL('../bridge/server.mjs', import.meta.url));
 function startBridge() {
   const child = spawn(process.execPath, [BRIDGE], {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { PATH: process.env.PATH, HOME: '/nonexistent-home-for-ima-bridge-test' },
+    env: { PATH: process.env.PATH, HOME: '/nonexistent-home-for-ima-bridge-test', USERPROFILE: '/nonexistent-home-for-ima-bridge-test', ...(process.env.SystemRoot ? {SystemRoot:process.env.SystemRoot}: {}) },
   });
   const pending = new Map();
   const stderr = [];

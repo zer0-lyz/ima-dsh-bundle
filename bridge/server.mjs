@@ -33,6 +33,8 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import crypto from "crypto";
+import { boundedFetch, boundedText, readBounded, runRequest, independentRequest, waitFor, throwIfAborted, currentSignal } from "./network.mjs";
+import { parseSSEStream } from "./sse.mjs";
 
 // ──────────────────────────────────────────────────────────────
 // 配置
@@ -42,6 +44,7 @@ const API_PREFIX = "openapi/wiki/v1"; // 知识库模块
 const NOTE_PREFIX = "openapi/note/v1"; // 笔记模块
 const SERVER_NAME = "ima-mcp-server";
 const SERVER_VERSION = "4.2.1";
+const BRIDGE_BUILD = "0.4.5-workspace.4";
 
 // ──────────────────────────────────────────────────────────────
 // 文件类型映射
@@ -69,7 +72,7 @@ const FILE_TYPE_MAP = {
   aac:   { media_type: 15, content_type: "audio/aac" },
 };
 
-function getFileInfo(filePath) {
+async function getFileInfo(filePath) {
   const ext = path.extname(filePath).slice(1).toLowerCase();
   const info = FILE_TYPE_MAP[ext];
   if (!info) {
@@ -77,11 +80,14 @@ function getFileInfo(filePath) {
       `不支持的文件类型：.${ext}。支持的格式：PDF、Word、PPT、Excel、Markdown、图片(PNG/JPG/WebP)、TXT、XMind、音频(MP3/M4A/WAV/AAC)`
     );
   }
-  const stat = fs.statSync(filePath);
+  const stat = await fs.promises.stat(filePath);
+  if (!stat.isFile() || stat.size<=0) throw new Error("只允许上传非空普通文件");
+  if(stat.size>200*1024*1024) throw new Error("文件超过插件 200MB 单次上传保护上限");
   return {
     file_name: path.basename(filePath),
     file_ext: ext,
     file_size: stat.size,
+    mtimeMs: stat.mtimeMs,
     content_type: info.content_type,
     media_type: info.media_type,
   };
@@ -142,13 +148,13 @@ function parseBknFromCookie(cookieStr) {
 function checkRagCookieShape(cookieStr) {
   const loginKeys = new Set(["IMA-UID", "IMA-TOKEN", "IMA-REFRESH-TOKEN", "UID-TYPE", "TOKEN-TYPE", "USER_ID"]);
   const parts = String(cookieStr || "").split(";").map((part) => part.trim()).filter(Boolean);
-  const hasAccount = /(?:^|;\s*)IMA-TOKEN=[^;\s]+/.test(cookieStr || "") && /(?:^|;\s*)IMA-UID=[^;\s]+/.test(cookieStr || "");
+  const hasAccount = /(?:^|;\s*)IMA-TOKEN=[^;\s]+/.test(cookieStr || "") && /(?:^|;\s*)IMA-UID=[^;\s]+/.test(cookieStr || "") && !/<redacted>/i.test(cookieStr||"");
   const hasEnv = parts.some((part) => {
     const eq = part.indexOf("=");
     if (eq <= 0) return false;
     const key = part.slice(0, eq).trim().toUpperCase();
     const value = part.slice(eq + 1).trim();
-    return value && !/^<redacted>$/i.test(value) && !loginKeys.has(key);
+    return value && !/^<redacted>$/i.test(value) && ["IMA-GUID","PLATFORM","IMA-BKN"].includes(key) && !loginKeys.has(key);
   });
   const missing = [];
   if (!/(?:^|;\s*)IMA-UID=[^;\s]+/.test(cookieStr || "")) missing.push("IMA-UID");
@@ -267,7 +273,14 @@ function parseRefreshTokenFromCookie(cookieStr) {
 }
 
 /** 用 refresh_token 换取新的访问 token */
-async function refreshToken() {
+let refreshInFlight = null;
+function refreshToken() {
+  if (!refreshInFlight) {
+    refreshInFlight = independentRequest(() => refreshTokenOnce()).finally(() => { refreshInFlight = null; });
+  }
+  return waitFor(refreshInFlight);
+}
+async function refreshTokenOnce() {
   const cookie = (process.env.IMA_COOKIE || "").trim();
   if (!cookie) return false;
 
@@ -291,12 +304,12 @@ async function refreshToken() {
       Referer: "https://ima.qq.com/",
     };
     if (bkn) refreshHeaders["x-ima-bkn"] = bkn;
-    const res = await fetch(`${BASE_URL}/cgi-bin/auth_login/refresh`, {
+    const res = await boundedFetch(`${BASE_URL}/cgi-bin/auth_login/refresh`, {
       method: "POST",
       headers: refreshHeaders,
       body: JSON.stringify({ user_id: userId, refresh_token: refreshTok, token_type: 14 }),
     });
-    const data = await res.json();
+    const data = JSON.parse(await boundedText(res));
 
     if (data.code === 0 && data.token) {
       currentToken = data.token;
@@ -307,10 +320,10 @@ async function refreshToken() {
       );
       return true;
     }
-    console.error(`[Cookie] Token 刷新失败 [${data.code}]：${data.msg}`);
+    console.error(`[Cookie] Token 刷新失败 [${data.code}]`);
     return false;
   } catch (e) {
-    console.error(`[Cookie] Token 刷新异常：${e.message}`);
+    console.error("[Cookie] Token 刷新异常");
     return false;
   }
 }
@@ -324,8 +337,8 @@ function isTokenExpired() {
 /** 检测错误是否为登录过期（600001 / 600002 / 600003 / 401） */
 function isLoginExpiredError(body) {
   if (!body) return false;
-  const code = body.code;
-  const msg = (body.msg || "").toLowerCase();
+  const code = Number(body.code);
+  const msg = String(body.msg || "").toLowerCase();
   if ([600001, 600002, 600003, 41, 110031].includes(code)) return true;
   const patterns = ["登录过期", "登录失败", "请重新登录", "token expired",
     "session expired", "会话已过期", "unauthorized"];
@@ -336,18 +349,18 @@ async function imaCookiePost(cgiPath, body, retryOnAuthError = true) {
   const headers = getCookieHeaders();
   const url = `${BASE_URL}/cgi-bin/${cgiPath}`;
   console.error(`[Cookie] POST ${url} | body_keys=${Object.keys(body || {}).join(",")}`);
-  const res = await fetch(url, {
+  const res = await boundedFetch(url, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
   });
-  const text = await res.text();
+  const text = await boundedText(res);
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch {
     throw new Error(
-      `IMA Cookie API 返回非 JSON 响应（${res.status}）：${text.slice(0, 200)}`
+      `IMA Cookie API 返回非 JSON 响应（${res.status}）：响应体已隐藏`
     );
   }
 
@@ -358,20 +371,21 @@ async function imaCookiePost(cgiPath, body, retryOnAuthError = true) {
     if (refreshed) {
       console.error("[Cookie] 刷新成功，重试原请求…");
       const retryHeaders = getCookieHeaders();
-      const retryRes = await fetch(url, {
+      const retryRes = await boundedFetch(url, {
         method: "POST",
         headers: retryHeaders,
         body: JSON.stringify(body),
       });
-      const retryText = await retryRes.text();
+      const retryText = await boundedText(retryRes);
       let retryParsed;
       try {
         retryParsed = JSON.parse(retryText);
       } catch {
         throw new Error(
-          `IMA Cookie API 返回非 JSON 响应（${retryRes.status}）：${retryText.slice(0, 200)}`
+          `IMA Cookie API 返回非 JSON 响应（${retryRes.status}）：响应体已隐藏`
         );
       }
+      if (!retryRes.ok || (retryParsed.code !== undefined && Number(retryParsed.code) !== 0)) throw new Error(`IMA Cookie API 重试失败（HTTP ${retryRes.status}，code=${retryParsed.code ?? "unknown"}）`);
       return retryParsed;
     }
     throw new Error(
@@ -381,6 +395,7 @@ async function imaCookiePost(cgiPath, body, retryOnAuthError = true) {
     );
   }
 
+  if (!res.ok || (parsed.code !== undefined && Number(parsed.code) !== 0)) throw new Error(`IMA Cookie API 失败（HTTP ${res.status}，code=${parsed.code ?? "unknown"}）`);
   return parsed;
 }
 
@@ -437,330 +452,10 @@ function buildFileViewUrl(knowledgeBaseId, mediaId) {
 /**
  * 解析 SSE 流式响应，提取文本内容和参考资料
  */
-async function parseSSEStream(response, knowledgeBaseId) {
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-  let fullText = "";
-  let references = [];
-  let rawEvents = [];
-  let rawEventSummary = []; // 事件结构摘要（不存完整内容，节省日志量）
-  let errorHints = []; // 收集错误/提示信息
-  let allEventTypes = new Set(); // 收集 SSE 流中所有 Type 值（发现引用事件类型）
-  let refCandidateEvents = []; // 疑似引用/来源的事件 dump
-  let blockMessageDataKeys = new Set(); // blockMessage 事件中 Data 内部所有 key 组合
-  let lastEvents = []; // 流末尾的事件（找出引用通常在最后）
-  let referenceIndexesSeen = false; // 是否检测到 referenceIndexes 事件
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || ""; // 保留不完整行
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-
-      let data = trimmed;
-      if (data.startsWith("data: ")) data = data.slice(6);
-      else if (data.startsWith("data:")) data = data.slice(5);
-      else continue;
-
-      if (data === "[DONE]") continue;
-
-      try {
-        const json = JSON.parse(data);
-        rawEvents.push(json);
-
-        // ─── 诊断：收集所有事件类型 + 引用候选事件 ───
-        if (json.Type) allEventTypes.add(json.Type);
-        if (json.type) allEventTypes.add("(lc)" + json.type); // (lc) 前缀表示小写 type
-        // 检查是否包含引用相关的 key（顶层 + Data 嵌套）
-        const refKeys = ["reference", "citation", "source", "media", "knowledge", "search", "document", "url", "link", "context_refs", "medias", "file", "download", "attachment"];
-        const topHasRef = Object.keys(json).some(k => refKeys.some(rk => k.toLowerCase().includes(rk)));
-        const dataKeys = (json.Data && typeof json.Data === "object") ? Object.keys(json.Data) : [];
-        const dataHasRef = dataKeys.some(k => refKeys.some(rk => k.toLowerCase().includes(rk)));
-        if ((topHasRef || dataHasRef) && refCandidateEvents.length < 30) {
-          refCandidateEvents.push({
-            idx: rawEvents.length,
-            keys: Object.keys(json).slice(0, 15),
-            data_keys: dataKeys.slice(0, 15),
-            Type: json.Type || json.type,
-            sample: JSON.stringify(json).slice(0, 600),
-          });
-        }
-
-        // ─── 诊断：收集 blockMessage 的 Data 内部 key 组合 ───
-        if ((json.Type === "blockMessage" || json.type === "blockMessage") && dataKeys.length > 0) {
-          blockMessageDataKeys.add(JSON.stringify(dataKeys.sort()));
-        }
-
-        // 收集事件摘要（优先展示事件中实际存在的所有 key）
-        if (rawEventSummary.length < 10) {
-          const allKeys = Object.keys(json);
-          const summary = {
-            _keys: allKeys.slice(0, 10),  // 事件中有哪些顶层字段
-          };
-          if (json.type !== undefined) summary.type = json.type;
-          if (json.msg_type !== undefined) summary.msg_type = json.msg_type;
-          if (json.Type !== undefined) summary.Type = json.Type;  // PascalCase
-          if (json.UpdateType !== undefined) summary.UpdateType = json.UpdateType;
-          if (json.task_infos && Array.isArray(json.task_infos)) {
-            summary.task_types = json.task_infos.map(t => t.type);
-            summary.task_count = json.task_infos.length;
-          }
-          if (json.code !== undefined) summary.code = json.code;
-          if (json.msg) summary.msg = json.msg;
-          if (json.msgs && Array.isArray(json.msgs)) {
-            summary.msgs_count = json.msgs.length;
-            summary.msg_types = json.msgs.map(m => m.type);
-          }
-          if (json.content && typeof json.content === "string") {
-            summary.content_preview = json.content.slice(0, 80);
-          }
-          if (json.data && typeof json.data === "string") {
-            summary.data_preview = json.data.slice(0, 80);
-          }
-          if (json.text && typeof json.text === "string") {
-            summary.text_preview = json.text.slice(0, 80);
-          }
-          if (json.delta) {
-            summary.delta_keys = Object.keys(json.delta);
-          }
-          if (json.choices) {
-            summary.choices_count = json.choices.length;
-          }
-          rawEventSummary.push(summary);
-        }
-
-        // ─── 提取文本内容（覆盖 IMA 实际 SSE 格式）───
-        let content = null;
-
-        // 格式 A: blockMessage — IMA 流式回答文本块
-        // {"Type":"blockMessage","Data":{"text_message":{"Text":"文本片段"}},"Id":"xxx"}
-        if ((json.Type === "blockMessage" || json.type === "blockMessage")
-            && json.Data?.text_message?.Text) {
-          content = json.Data.text_message.Text;
-        }
-
-        // 格式 B: task_infos 数组（系统通知/模型切换等）
-        if (!content && json.task_infos && Array.isArray(json.task_infos)) {
-          const texts = [];
-          for (const task of json.task_infos) {
-            // toast_task: 仅作为诊断提示，不作为回答内容
-            if (task.toast_task?.content && typeof task.toast_task.content === "string") {
-              errorHints.push({ type: "toast", text: task.toast_task.content });
-            }
-            // text_task / answer_task / chat_task: 内容
-            const contentTask = task.text_task || task.answer_task || task.chat_task || task.content_task;
-            if (contentTask) {
-              if (typeof contentTask.content === "string") texts.push(contentTask.content);
-              else if (typeof contentTask.text === "string") texts.push(contentTask.text);
-            }
-          }
-          if (texts.length > 0) content = texts.join("");
-        }
-
-        // 格式 C: 直接字符串字段
-        if (!content && typeof json.content === "string") content = json.content;
-        if (!content && typeof json.Text === "string") content = json.Text;
-        if (!content && typeof json.answer === "string") content = json.answer;
-        if (!content && typeof json.text === "string") content = json.text;
-
-        // 格式 D: OpenAI 标准流式 (choices[0].delta.content)
-        if (!content && json.choices && Array.isArray(json.choices) && json.choices[0]) {
-          const delta = json.choices[0].delta || json.choices[0].message || json.choices[0];
-          if (typeof delta.content === "string") content = delta.content;
-          else if (typeof delta.text === "string") content = delta.text;
-        }
-
-        // 格式 E: content 是对象（含 msgs 数组）
-        if (!content && json.content && typeof json.content === "object") {
-          if (Array.isArray(json.content.msgs)) {
-            content = json.content.msgs
-              .map((m) => (typeof m.content === "string" ? m.content : m.content?.text || m.text || ""))
-              .filter(Boolean)
-              .join("");
-          }
-          if (!content && typeof json.content.text === "string") content = json.content.text;
-          if (!content && typeof json.content.Text === "string") content = json.content.Text;
-        }
-
-        // 格式 F: json.msgs 顶层数组（type 1 = 文本）
-        if (!content && json.msgs && Array.isArray(json.msgs)) {
-          content = json.msgs
-            .filter(m => m.type === 1)
-            .map(m => (typeof m.content === "string" ? m.content : m.content?.text || ""))
-            .filter(Boolean)
-            .join("");
-        }
-
-        if (content) {
-          fullText += content;
-        }
-
-        // ─── 处理 msgs 数组中的各种 type ───
-        if (json.msgs && Array.isArray(json.msgs)) {
-          for (const msg of json.msgs) {
-            // type 1: 纯文本内容（可能包含错误提示）
-            if (msg.type === 1 && msg.content) {
-              const text = typeof msg.content === "string" ? msg.content : (msg.content?.text || "");
-              if (text) {
-                fullText += text;
-                // 检测是否为错误提示
-                if (text.includes("加入知识库") || text.includes("订阅") || text.includes("权限")) {
-                  errorHints.push({ type: "hint", text, source: "msg.type1" });
-                }
-              }
-            }
-            // type 3: QA 完整响应格式
-            if (msg.type === 3 && msg.content) {
-              const qaContent = msg.content;
-              if (qaContent.answer && typeof qaContent.answer === "string") {
-                try {
-                  const answerJson = JSON.parse(qaContent.answer);
-                  if (answerJson.Text && typeof answerJson.Text === "string") {
-                    fullText += answerJson.Text;
-                  } else if (typeof answerJson === "string") {
-                    fullText += answerJson;
-                  }
-                } catch {
-                  fullText += qaContent.answer;
-                }
-              }
-              if (qaContent.context_refs && typeof qaContent.context_refs === "string") {
-                try {
-                  const refs = JSON.parse(qaContent.context_refs);
-                  if (refs.medias && Array.isArray(refs.medias)) {
-                    references = refs.medias;
-                  }
-                } catch {}
-              }
-            }
-            // type 2 / 其他: 收集可能的错误提示
-            if (msg.type !== 1 && msg.type !== 3 && msg.content) {
-              const hint = typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content);
-              if (hint.includes("加入知识库") || hint.includes("订阅") || hint.includes("权限") || hint.includes("错误")) {
-                errorHints.push({ type: "hint", text: hint, msg_type: msg.type, source: "msg.other" });
-              }
-            }
-          }
-        }
-
-        // 检测 content 中的错误提示（直接在顶层 content 字段）
-        if (content && typeof content === "string" && (content.includes("加入知识库") || content.includes("订阅") || content.includes("权限"))) {
-          errorHints.push({ type: "hint", text: content, source: "top.content" });
-        }
-
-        // ─── referenceIndexes 引用提取（独立事件，出现在流末尾）───
-        // {"Type":"referenceIndexes","Data":{"reference_indexes":{"indexes":{"1":{...},"2":{...}}},"Id":"reference"}
-        if (json.Type === "referenceIndexes" || json.type === "referenceIndexes") {
-          referenceIndexesSeen = true;
-          const d = json.Data;
-          if (d) {
-            // 路径 1: Data.reference_indexes.indexes (对象)
-            let indexes = d?.reference_indexes?.indexes;
-            // 路径 2: Data.reference_indexes (可能是数组)
-            if (!indexes && Array.isArray(d?.reference_indexes)) indexes = d.reference_indexes;
-            // 路径 3: Data.indexes
-            if (!indexes) indexes = d?.indexes;
-            // 路径 4: Data 本身就是 indexes 对象
-            if (!indexes && typeof d === "object" && !Array.isArray(d)) {
-              const keys = Object.keys(d).filter(k => k !== "reference_indexes");
-              if (keys.length > 0 && keys.every(k => /^\d+$/.test(k) || k === "Id" || k === "Type")) {
-                const numKeys = keys.filter(k => /^\d+$/.test(k));
-                if (numKeys.length > 0) indexes = numKeys.reduce((acc, k) => { acc[k] = d[k]; return acc; }, {});
-              }
-            }
-            if (typeof indexes === "string") { try { indexes = JSON.parse(indexes); } catch {} }
-            if (indexes && typeof indexes === "object") {
-              const refList = Array.isArray(indexes) ? indexes : Object.values(indexes);
-              if (refList.length > 0) references = refList;
-            }
-          }
-        }
-
-        // ─── blockMessage 引用/文献提取（兜底）───
-        if ((json.Type === "blockMessage" || json.type === "blockMessage") && json.Data) {
-          if (json.Data.references && Array.isArray(json.Data.references)) {
-            references = json.Data.references;
-          }
-          if (json.Data.citation_message?.references) {
-            references = json.Data.citation_message.references;
-          }
-        }
-
-        // ─── fileList / fileContent 事件 ───
-        // 这些事件可能包含文件列表/内容/下载链接，保留供后续分析
-        if (json.Type === "fileList" || json.Type === "fileContent") {
-          // 轻量记录，供后续开发下载链接功能时参考
-          console.error(`[Cookie] ${json.Type} event keys: ${JSON.stringify(Object.keys(json.Data || {}))}`);
-        }
-
-        // 通用引用提取（兜底）
-        if (json.type === "knowledgeBase" || json.type === "searchResult" || json.Type === "references" || json.Type === "referenceIndexes") {
-          if (json.references) references = json.references;
-          if (json.knowledge_refs) references = json.knowledge_refs;
-          if (json.Data?.references) references = json.Data.references;
-          if (json.Data?.reference_indexes?.indexes) {
-            references = Object.values(json.Data.reference_indexes.indexes);
-          }
-        }
-      } catch {
-        // 跳过无法解析的 SSE 行
-      }
-    }
-  }
-
-  // 处理缓冲区中剩余的完整行
-  if (buffer.trim()) {
-    const remaining = buffer.trim().split("\n");
-    for (const line of remaining) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let data = trimmed;
-      if (data.startsWith("data: ")) data = data.slice(6);
-      else if (data.startsWith("data:")) data = data.slice(5);
-      else continue;
-      if (data === "[DONE]") continue;
-      try {
-        const json = JSON.parse(data);
-        if (json.content && typeof json.content === "string") {
-          fullText += json.content;
-        }
-      } catch {}
-    }
-  }
-
-  // 为每个引用添加 IMA 文件查看链接
-  const enrichedReferences = references.map(ref => {
-    if (ref.media_id) {
-      return { ...ref, ima_view_url: buildFileViewUrl(knowledgeBaseId, ref.media_id) };
-    }
-    return ref;
-  });
-
-  return {
-    answer: fullText.trim(),
-    references: enrichedReferences,
-    rawEventCount: rawEvents.length,
-    errorHints, rawEventSummary,
-    rawEventSamples: rawEvents.slice(0, 10),
-    rawEventTails: rawEvents.slice(-20),  // 流末尾 20 个事件（引用通常在最后）
-    allEventTypes: [...allEventTypes],
-    refCandidateEvents,
-    blockMessageDataKeys: [...blockMessageDataKeys].map(s => JSON.parse(s)),  // Data 内部 key 组合
-    referenceIndexesSeen,  // ★ 是否检测到引用事件
-  };
-}
-
 /**
  * 向知识库发起 RAG 问答（Cookie 认证，完整语义检索+知识图谱+LLM生成）
  */
-async function askKnowledgeBase(question, knowledgeBaseId) {
+async function askKnowledgeBase(question, knowledgeBaseId, {strictEvidence=false,skipOriginalLookup=false}={}) {
   const cookieShape = checkRagCookieShape(process.env.IMA_COOKIE || "");
   if (!cookieShape.ok) {
     throw new Error(
@@ -821,11 +516,9 @@ async function askKnowledgeBase(question, knowledgeBaseId) {
   console.error(`[Cookie] ===== askKnowledgeBase 请求 =====`);
   console.error(`[Cookie] QA URL: ${BASE_URL}/cgi-bin/assistant/qa`);
 
-  const res = await fetch(`${BASE_URL}/cgi-bin/assistant/qa`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(requestBody),
-  });
+  const res = await boundedFetch(`${BASE_URL}/cgi-bin/assistant/qa`, {
+    method: "POST", headers, body: JSON.stringify(requestBody),
+  }, 90_000);
 
   const qaStatus = res.status;
   const qaStatusText = res.statusText || "";
@@ -836,7 +529,7 @@ async function askKnowledgeBase(question, knowledgeBaseId) {
   if (res.ok === false) {
     let serverError = "";
     try {
-      const body = JSON.parse(await res.text());
+      const body = JSON.parse(await boundedText(res));
       if (body && body.code !== undefined) {
         serverError = `，code=${body.code}${body.msg ? `：${String(body.msg).slice(0, 200)}` : ""}`;
       }
@@ -850,7 +543,7 @@ async function askKnowledgeBase(question, knowledgeBaseId) {
   // 有些失败会以 HTTP 200 + JSON 返回（例如登录态失效 code=41）。不要把它当空 SSE 流静默返回。
   if (qaContentType && !/text\/event-stream/i.test(qaContentType)) {
     let body = null;
-    try { body = JSON.parse(await res.text()); } catch {}
+    try { body = JSON.parse(await boundedText(res)); } catch {}
     const serverCode = body && body.code !== undefined ? body.code : undefined;
     const serverMsg = body && (body.msg || body.message) ? String(body.msg || body.message).slice(0, 200) : "";
     if (serverCode !== undefined) {
@@ -869,44 +562,40 @@ async function askKnowledgeBase(question, knowledgeBaseId) {
   }
 
   // Step 4: 解析 SSE 流
-  const { answer, references, rawEventCount, errorHints, rawEventSummary, rawEventSamples, rawEventTails, allEventTypes, refCandidateEvents, blockMessageDataKeys, referenceIndexesSeen } = await parseSSEStream(res, knowledgeBaseId);
-
-  console.error(
-    `[Cookie] 回答长度=${answer.length}, 引用数=${references.length}, SSE事件数=${rawEventCount}, 错误提示数=${errorHints.length}`
-  );
-  console.error(`[Cookie] ===== askKnowledgeBase 诊断结束 =====`);
-
-  // Step 5: 为引用补充下载链接和文件内容预览
-  const enrichedReferences = await enrichReferences(references);
-  if (enrichedReferences.length > 0) {
-    const urls = enrichedReferences.filter(r => r.download_url).length;
-    const previews = enrichedReferences.filter(r => r.file_content_preview).length;
-    console.error(`[Cookie] 引用增强：${enrichedReferences.length} 条引用，${urls} 条已获取下载链接，${previews} 条已提取内容预览`);
+  let parsed;
+  try { parsed = await parseSSEStream(res, knowledgeBaseId, buildFileViewUrl); }
+  catch (error) {
+    if (/没有返回可用回答/.test(error.message)) {
+      const count = /事件数=(\d+)/.exec(error.message)?.[1] || '0';
+      throw new Error(`IMA 问答没有返回可用回答（HTTP ${qaStatus}，Content-Type: ${qaContentType || "未提供"}，SSE 事件数=${count}）。这通常表示登录态失效或不完整；请在插件侧栏点「解除全部配置」后重新登录、完成授权并保存连接。`);
+    }
+    throw error;
   }
-
-  // 如果 answer 为空但有错误提示，把错误提示作为 answer 返回
-  const finalAnswer = answer.length === 0 && errorHints.length > 0
-    ? errorHints.map(h => h.text).join("\n")
-    : answer;
-
-  if (!finalAnswer || !finalAnswer.trim()) {
-    const hints = errorHints.map(h => String(h.text || "").trim()).filter(Boolean).join(" | ").slice(0, 500);
-    console.error(`[Cookie] 问答没有可用回答：HTTP ${qaStatus}，content-type=${qaContentType || "未提供"}，SSE事件=${rawEventCount}`);
-    throw new Error(
-      `IMA 问答没有返回可用回答（HTTP ${qaStatus}，Content-Type: ${qaContentType || "未提供"}，SSE 事件数=${rawEventCount}）` +
-        (hints ? `；服务端提示：${hints}` : "") +
-        "。这通常表示登录态失效或不完整；请在插件侧栏点「解除全部配置」后重新登录、完成授权并保存连接。"
-    );
-  }
-
-  const result = {
-    question,
-    knowledge_base_id: knowledgeBaseId,
-    answer: finalAnswer,
-    references: enrichedReferences.slice(0, 10),
-    references_count: enrichedReferences.length,
-    sse_event_count: rawEventCount,
-    _server_version: SERVER_VERSION,
+  const {answer,references,unindexed_candidates,rawEventCount,referenceCount,streamEnd,citationAudit} = parsed;
+  // Preserve every numbered citation within a bounded output budget; only a
+  // small subset undergoes optional original-file lookup. Same-media citations
+  // can refer to different fragments/pages and must never be deduplicated.
+  const RETURN_LIMIT=100;
+  const returnedRefs=references.slice(0,RETURN_LIMIT);
+  const enrichedReferences=skipOriginalLookup?returnedRefs.map(r=>({...r,original_access:"not_checked_due_to_subscription_restriction"})):await enrichReferences(returnedRefs);
+  const returnedIds=new Set(enrichedReferences.map(r=>r.citation_id).filter(Boolean));
+  const omitted=citationAudit.cited_ids.filter(id=>!returnedIds.has(id)&&!citationAudit.missing_ids.includes(id));
+  const coverage={...citationAudit,omitted_ids:omitted,status:omitted.length?'incomplete':citationAudit.status};
+  const sufficient=coverage.status==='mapped_excerpts_unverified';
+  const result={
+    question,knowledge_base_id:knowledgeBaseId,
+    answer:strictEvidence?(sufficient?"IMA 已返回与编号匹配的证据片段；请逐项核验 references 后作答。生成草稿单列为未经核实的参考。":"本次未返回足够的可核验引用；不能将 IMA 生成草稿视为已证实事实。请仅依据实际证据片段，未能核实的结论明确标记待核验。"):answer,
+    ...(strictEvidence&&sufficient?{generated_draft_unverified:answer}:{}),
+    answer_is_generated:true,answer_verification:"unverified",
+    upstream_answer_omitted:strictEvidence&&!sufficient,
+    evidence_warning:"引用编号匹配仅说明关联，不代表片段支持具体结论。必须逐项核验名称、日期、事由、金额等事实，无法核实不作已证实陈述。",
+    references:enrichedReferences,
+    references_count:referenceCount,
+    references_returned:enrichedReferences.length,
+    references_truncated:referenceCount>enrichedReferences.length||citationAudit.discarded_count>0,
+    unindexed_candidates:unindexed_candidates.slice(0,20),
+    citation_audit:coverage,
+    stream_end:streamEnd,sse_event_count:rawEventCount,_server_version:SERVER_VERSION,bridge_build:BRIDGE_BUILD
   };
   return result;
 }
@@ -917,7 +606,7 @@ async function askKnowledgeBase(question, knowledgeBaseId) {
 async function imaPost(apiPath, body, prefix = API_PREFIX) {
   const { clientId, apiKey } = loadCredentials();
   const url = `${BASE_URL}/${prefix}/${apiPath}`;
-  const res = await fetch(url, {
+  const res = await boundedFetch(url, {
     method: "POST",
     headers: {
       "ima-openapi-clientid": clientId,
@@ -927,16 +616,16 @@ async function imaPost(apiPath, body, prefix = API_PREFIX) {
     },
     body: JSON.stringify(body || {}),
   });
-  const text = await res.text();
+  const text = await boundedText(res);
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error(`IMA API 返回非 JSON 响应（${res.status}）：${text.slice(0, 200)}`);
+    throw new Error(`IMA API 返回非 JSON 响应（${res.status}）：响应体已隐藏`);
   }
   // 统一响应结构 { code, msg, data }
-  if (parsed.code !== 0) {
-    throw new Error(`IMA API 错误 [${parsed.code}]：${parsed.msg || "未知错误"}`);
+  if (!res.ok || Number(parsed.code) !== 0) {
+    const error=new Error(`IMA API 错误 [${parsed.code}]：${parsed.msg || "未知错误"}`); error.imaCode=Number(parsed.code);throw error;
   }
   return parsed.data ?? parsed;
 }
@@ -950,53 +639,48 @@ async function imaPost(apiPath, body, prefix = API_PREFIX) {
  * 对每个有 media_id 的引用：调 get_media_info → 获取 COS 下载链接 → 下载并解析。
  */
 async function enrichReferences(references) {
-  if (!references || references.length === 0) return references;
-
-  const enriched = [];
-  for (let i = 0; i < references.length; i++) {
-    const ref = { ...references[i] };
-    const mediaId = ref.media_id;
-
-    if (!mediaId) {
-      enriched.push(ref);
-      continue;
-    }
-
-    try {
-      // 1. 获取下载链接（OpenAPI get_media_info）
-      const mediaInfo = await imaPost("get_media_info", { media_id: mediaId });
-      if (mediaInfo?.url_info?.url) {
-        ref.download_url = mediaInfo.url_info.url;
-        ref.download_headers = mediaInfo.url_info.headers;
-        ref.media_type = mediaInfo.media_type;
-
-        // 2. 仅前 3 个引用做内容下载预览（避免超时/过大）
-        if (i < 3) {
-          try {
-            const content = await downloadAndParse(
-              mediaInfo.url_info.url,
-              mediaInfo.url_info.headers || {},
-              mediaInfo.media_type
-            );
-            if (content) {
-              ref.file_content_preview = content.text;
-              if (content.truncated) {
-                ref.content_preview_note = content.warning;
-              }
-            }
-          } catch (e) {
-            ref.content_preview_error = `文件下载/解析失败：${e.message || e}`;
-          }
+  if(!references?.length)return references||[];
+  const results=references.map(r=>({...r,original_access:"not_checked"}));
+  const metadata=new Map(),previews=new Map();
+  const MAX_LOOKUPS=10;
+  const eligible=results.map((r,i)=>[r,i]).filter(([r])=>r.media_id&&!r.ambiguous).slice(0,MAX_LOOKUPS);
+  let next=0, subscriptionDenied=false;
+  const media=id=>{
+    if(!metadata.has(id))metadata.set(id,imaPost("get_media_info",{media_id:id}));
+    return metadata.get(id);
+  };
+  async function inspect(ref,i){
+    throwIfAborted();
+    if(subscriptionDenied){ref.original_access="not_checked_due_to_subscription_restriction";return;}
+    try{
+      const info=await media(ref.media_id),url=info?.url_info?.url;
+      ref.original_access=url||info?.notebook_ext_info?.notebook_id?"available":"metadata_only";
+      if(url){
+        ref.media_type=info.media_type;
+        if(i<3){
+          try{
+            if(!previews.has(ref.media_id))previews.set(ref.media_id,downloadAndParse(url,info.url_info.headers||{},info.media_type));
+            const preview=await previews.get(ref.media_id);
+            if(preview?.text)ref.file_content_preview=preview.text;
+            if(preview?.warning)ref.content_preview_note=preview.warning;
+          }catch(e){throwIfAborted();ref.content_preview_error="文件预览不可用";}
         }
       }
-    } catch (e) {
-      ref.media_info_error = `获取文件信息失败：${e.message || e}`;
+    }catch(e){
+      throwIfAborted();
+      if(e.imaCode===220030){
+        subscriptionDenied=true;ref.original_access="permission_denied";ref.permission_code=220030;
+        ref.media_info_error="IMA 限制通过 Skill 获取订阅知识库原文件，请在 IMA 客户端查看；已返回的原文片段仍独立有效。";
+      }else{ref.original_access="unavailable";ref.media_info_error="无法获取文件信息";}
     }
-
-    enriched.push(ref);
   }
-
-  return enriched;
+  // Probe once before parallel lookups. An explicit subscription denial stops
+  // further automatic original-file requests for this knowledge-base response.
+  if(eligible.length){const [r,i]=eligible[next++];await inspect(r,i);}
+  async function worker(){while(next<eligible.length){const [r,i]=eligible[next++];await inspect(r,i);}}
+  await Promise.all(Array.from({length:Math.min(3,Math.max(eligible.length-1,0))},worker));
+  if(subscriptionDenied)for(const ref of results)if(ref.original_access==="not_checked")ref.original_access="not_checked_due_to_subscription_restriction";
+  return results;
 }
 
 /**
@@ -1007,36 +691,35 @@ async function downloadAndParse(url, headers, mediaType) {
   const MAX_EXCEL_ROWS = 50;
   const MAX_TEXT_CHARS = 2000;
 
-  const res = await fetch(url, { headers: headers || {} });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
+  let parsed;
+  try { parsed=new URL(url); } catch { throw new Error("无效文件地址"); }
+  const host=parsed.hostname.toLowerCase();
+  if(parsed.protocol!=="https:" || parsed.username || parsed.password || (parsed.port && parsed.port!=="443") ||
+      !(host==="ima.qq.com" || host.endsWith(".myqcloud.com") || host.endsWith(".qcloud.com") || host.endsWith(".qq.com"))) {
+    throw new Error("预览仅允许 IMA 或腾讯授权存储地址；请从 IMA 原文查看");
   }
-
-  const contentLength = parseInt(res.headers.get("content-length") || "0", 10);
-  if (contentLength > MAX_SIZE) {
-    throw new Error(`文件过大 (${(contentLength / 1024 / 1024).toFixed(1)}MB)，超过 5MB 预览上限`);
+  // No follow on redirects, so download authorization cannot cross origins.
+  // Binary files are not decoded as text. Excel requires optional parser.
+  if(![5,7,13].includes(Number(mediaType))) return {text:"",truncated:false,warning:"此文件类型不自动下载预览，请在 IMA 中按权限查看原文"};
+  let XLSX;
+  if(Number(mediaType)===5) {
+    try { XLSX=await import("xlsx"); } catch { return {text:"",truncated:false,warning:"内置桥接未附带 Excel 解析依赖，请在 IMA 中查看原文"}; }
   }
-
-  const arrayBuf = await res.arrayBuffer();
-  const buf = Buffer.from(arrayBuf);
+  const res = await boundedFetch(parsed.href,{headers:headers||{},redirect:"error"});
+  if(!res.ok)throw new Error(`HTTP ${res.status}`);
+  const buf=await readBounded(res,MAX_SIZE);
 
   // ─── Excel 解析 ───
-  if (mediaType === 5) {
-    let XLSX;
-    try {
-      XLSX = await import("xlsx");
-    } catch {
-      return {
-        text: "(Excel 预览需要可选的 xlsx 依赖；内置桥接未附带，已跳过表格内容)",
-        truncated: false,
-      };
-    }
+  if (Number(mediaType) === 5) {
     const workbook = XLSX.read(buf, { type: "buffer" });
     const sheetName = workbook.SheetNames[0];
     if (!sheetName) return { text: "(空表格)", truncated: false };
 
     const sheet = workbook.Sheets[sheetName];
-    const data = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+    const range = XLSX.utils.decode_range(sheet["!ref"] || "A1");
+    range.e.r = Math.min(range.e.r, range.s.r + MAX_EXCEL_ROWS - 1);
+    range.e.c = Math.min(range.e.c, range.s.c + 49);
+    const data = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", range });
     if (!data || data.length === 0) return { text: "(空表格)", truncated: false };
 
     const rows = data.slice(0, MAX_EXCEL_ROWS);
@@ -1084,10 +767,11 @@ function percentEncode(s) {
     .replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 }
 
-async function uploadToCos(cosCredential, filePath, contentType) {
+async function uploadToCos(cosCredential, filePath, contentType, fileInfo) {
   const crypto = await import("crypto");
   const https = await import("https");
   const fsUpload = await import("fs");
+  const {pipeline}=await import("node:stream/promises");
 
   const secretId = cosCredential.secret_id;
   const secretKey = cosCredential.secret_key;
@@ -1097,6 +781,7 @@ async function uploadToCos(cosCredential, filePath, contentType) {
   const cosKey = cosCredential.cos_key;
 
   // 构造 host：{bucket}.cos.{region}.myqcloud.com
+  if(!/^[a-z0-9-]+$/i.test(bucket||"")||!/^[a-z0-9-]+$/i.test(region||"")||typeof cosKey!=="string"||!cosKey||/[\r\n]/.test(cosKey))throw new Error("无效的 COS 上传目标");
   const host = `${bucket}.cos.${region}.myqcloud.com`;
   const ctEncoded = percentEncode(contentType);
 
@@ -1126,51 +811,37 @@ async function uploadToCos(cosCredential, filePath, contentType) {
     `q-sign-algorithm=sha1&q-ak=${secretId}&q-sign-time=${keyTime}` +
     `&q-key-time=${keyTime}&q-header-list=${headerList}&q-url-param-list=&q-signature=${signature}`;
 
-  // 读取文件内容
-  const fileBuffer = fsUpload.readFileSync(filePath);
-  if (fileBuffer.length === 0) {
-    throw new Error("COS 上传失败：文件为空");
-  }
-
-  // HTTPS PUT 请求
-  return new Promise((resolve, reject) => {
-    const req = https.request(
-      {
-        method: "PUT",
-        hostname: host,
-        path: httpUri,
-        headers: {
-          Host: host,
-          "Content-Type": contentType,
-          "Content-Length": fileBuffer.length,
-          Authorization: authorization,
-          "x-cos-security-token": token,
-        },
-      },
-      (res) => {
-        let body = "";
-        res.on("data", (chunk) => (body += chunk));
-        res.on("end", () => {
-          if (res.statusCode === 200) {
-            resolve({ statusCode: 200 });
-          } else {
-            reject(new Error(`COS 上传失败（HTTP ${res.statusCode}）：${body}`));
-          }
-        });
-      }
-    );
-    req.on("error", (err) => {
-      reject(new Error(`COS 上传失败：${err.message || err}`));
+  const stat=await fsUpload.promises.stat(filePath);
+  if(!stat.isFile()||stat.size!==fileInfo.file_size||stat.mtimeMs!==fileInfo.mtimeMs)throw new Error("文件在上传前改变");
+  const signal=AbortSignal.any([AbortSignal.timeout(90_000),...(currentSignal()?[currentSignal()]:[])]);
+  const stream=fsUpload.createReadStream(filePath);
+  try {
+    await new Promise((resolve,reject)=>{
+      const req=https.request({method:"PUT",hostname:host,path:httpUri,signal,headers:{
+        Host:host,"Content-Type":contentType,"Content-Length":stat.size,Authorization:authorization,"x-cos-security-token":token,
+      }},res=>{
+        res.resume();
+        res.on("error",reject);
+        res.on("end",()=>res.statusCode===200?resolve():reject(new Error(`COS 上传失败（HTTP ${res.statusCode}）`)));
+      });
+      req.on("error",reject);
+      pipeline(stream,req,{signal}).catch(reject);
     });
-    req.write(fileBuffer);
-    req.end();
-  });
+    const after=await fsUpload.promises.stat(filePath);
+    if(after.size!==stat.size||after.mtimeMs!==stat.mtimeMs)throw new Error("上传期间文件发生改变；未添加到知识库");
+  } finally { stream.destroy(); }
 }
 
 // ──────────────────────────────────────────────────────────────
 // 工具定义
 // ──────────────────────────────────────────────────────────────
 const TOOLS = [
+  {name:"preview_knowledge_file",description:"Read an explicitly selected media through official get_media_info. Returns permission status, bounded note/text preview or a direct authorized Tencent storage URL without headers. No alternate access on refusal.",inputSchema:{type:"object",properties:{media_id:{type:"string"}},required:["media_id"]}},
+  {name:"get_bridge_status",description:"Get the active IMA bridge build and upstream protocol version without accessing credentials or knowledge bases.",inputSchema:{type:"object",properties:{},additionalProperties:false}},
+  {name:"search_knowledge_base",description:"Official OpenAPI knowledge-base lookup (by title/name). Returns exact OpenAPI IDs to be explicitly selected; never auto-maps from Cookie RAG IDs.",inputSchema:{type:"object",properties:{query:{type:"string"},cursor:{type:"string"},limit:{type:"integer",minimum:1,maximum:20}},required:["query"]}},
+  {name:"search_knowledge",description:"Official OpenAPI keyword search in one explicitly identified knowledge base. Returns title plus actual highlight_content if supplied; title-only hits are not source passages. No access through alternate endpoints on permission denial.",inputSchema:{type:"object",properties:{knowledge_base_id:{type:"string",description:"Exact OpenAPI ID from search_knowledge_base"},query:{type:"string"},cursor:{type:"string"}},required:["knowledge_base_id","query"]}},
+  {name:"list_knowledge_files",description:"Official OpenAPI paged directory browse in one explicitly identified knowledge base. Folder and file metadata only; original access must be checked separately.",inputSchema:{type:"object",properties:{knowledge_base_id:{type:"string"},cursor:{type:"string"},limit:{type:"integer",minimum:1,maximum:50},folder_id:{type:"string"}},required:["knowledge_base_id"]}},
+
   // ═══════════════ 读取类工具 ═══════════════
   {
     name: "get_media_info",
@@ -1241,7 +912,7 @@ const TOOLS = [
       properties: {
         knowledge_base_id: {
           type: "string",
-          description: "目标知识库 ID（可省略，自动解析）。",
+          description: "明确指定的 OpenAPI 知识库 ID；不得自动猜测。",
         },
         urls: {
           type: "array",
@@ -1255,7 +926,7 @@ const TOOLS = [
           description: "目标文件夹 ID（folder_ 前缀）。省略则添加到根目录。",
         },
       },
-      required: ["urls"],
+      required: ["knowledge_base_id","urls"],
     },
   },
   {
@@ -1289,7 +960,7 @@ const TOOLS = [
       properties: {
         knowledge_base_id: {
           type: "string",
-          description: "目标知识库 ID（可省略，自动解析）。",
+          description: "明确指定的 OpenAPI 知识库 ID；不得自动猜测。",
         },
         note_id: {
           type: "string",
@@ -1304,7 +975,7 @@ const TOOLS = [
           description: "目标文件夹 ID（folder_ 前缀）。省略则添加到根目录。",
         },
       },
-      required: ["note_id", "title"],
+      required: ["knowledge_base_id", "note_id", "title"],
     },
   },
   {
@@ -1317,7 +988,7 @@ const TOOLS = [
       properties: {
         knowledge_base_id: {
           type: "string",
-          description: "目标知识库 ID（可省略，自动解析）。",
+          description: "明确指定的 OpenAPI 知识库 ID；不得自动猜测。",
         },
         files: {
           type: "array",
@@ -1338,7 +1009,7 @@ const TOOLS = [
           description: "文件夹 ID（folder_ 前缀）。省略则检查根目录。",
         },
       },
-      required: ["files"],
+      required: ["knowledge_base_id", "files"],
     },
   },
   {
@@ -1352,7 +1023,7 @@ const TOOLS = [
       properties: {
         knowledge_base_id: {
           type: "string",
-          description: "目标知识库 ID（可省略，自动解析）。",
+          description: "明确指定的 OpenAPI 知识库 ID；不得自动猜测。",
         },
         file_path: {
           type: "string",
@@ -1363,7 +1034,7 @@ const TOOLS = [
           description: "目标文件夹 ID（folder_ 前缀）。省略则添加到根目录。",
         },
       },
-      required: ["file_path"],
+      required: ["knowledge_base_id", "file_path"],
     },
   },
 
@@ -1372,13 +1043,15 @@ const TOOLS = [
     name: "ask_knowledge_base",
     description:
       "向知识库提问，使用 IMA 完整的 RAG 搜索引擎（语义检索 + 知识图谱 + LLM 生成回答）。" +
-      "这是与 IMA 网页端完全一致的问答能力，能深入检索文档全文内容。" +
-      "需要配置 IMA_COOKIE 环境变量（从浏览器开发者工具获取）。" +
+      "返回 IMA 生成的草稿及上游实际提供的编号引用片段。不是客户端完整原文阅读，也不自动证明具体事实。" +
+      "需要已授权的 IMA 连接。订阅库原文访问遵循 IMA 权限限制。" +
       "⚠️ knowledge_base_id 请使用 list_knowledge_bases_full 返回的 cookie_knowledge_base_id 字段。" +
       "典型用法：'上周会议的主要结论是什么？'、'总结知识库里关于 X 的所有内容'、'这些文档中的关键数据是什么？'",
     inputSchema: {
       type: "object",
       properties: {
+        skip_original_lookup:{type:"boolean",description:"Skip original-file metadata lookup for a known restricted knowledge base; preserves all upstream evidence excerpts. This never grants access."},
+        evidence_mode:{type:"string",enum:["strict","diagnostic"],description:"默认 strict：引用缺失时不返回未经支持的生成草稿；diagnostic 仅用于明确要求诊断，草稿仍标记未核验。"},
         question: {
           type: "string",
           description: "要向知识库提问的问题。支持自然语言，越长越具体越好。",
@@ -1416,58 +1089,111 @@ const TOOLS = [
 // 如果 AI 传入的 knowledge_base_id 缺失或为纯数字（Cookie 格式），
 // 自动调用 OpenAPI search_knowledge_base 获取 base64url 格式 ID
 // ──────────────────────────────────────────────────────────────
+// OpenAPI IDs are opaque. Current official responses include short IDs,
+// unlike earlier base64url forms. Never infer an ID from a Cookie RAG ID.
+const officialReadIds=new Map(),officialWriteIds=new Map(),OFFICIAL_ID_TTL=30*60_000;
+function officialIdOf(item){
+ const raw=item?.id??item?.kb_id??item?.knowledge_base_id??item?.basic_info?.id??item?.knowledge_base_info?.id;
+ const id=typeof raw==="string"?raw:Number.isSafeInteger(raw)?String(raw):"";
+ return id&&id===id.trim()&&id.length<=512&&!/[\u0000-\u001f\u007f]/.test(id)?id:"";
+}
+function officialNameOf(item){
+ return String(item?.name||item?.kb_name||item?.title||item?.knowledge_base_name||item?.basic_info?.name||item?.knowledge_base_info?.name||item?.kb_info?.name||"").trim().slice(0,500);
+}
+function rememberOfficial(rows,{writable=false}={}){
+ if(!Array.isArray(rows))return;
+ const now=Date.now();
+ for(const map of [officialReadIds,officialWriteIds]){
+  for(const [k,v] of map)if(now-v>OFFICIAL_ID_TTL)map.delete(k);
+ }
+ for(const row of rows){
+  const id=officialIdOf(row);if(!id)continue;
+  for(const map of writable?[officialReadIds,officialWriteIds]:[officialReadIds]){
+   map.delete(id);map.set(id,now);while(map.size>2000)map.delete(map.keys().next().value);
+  }
+ }
+}
+const recentOfficial=(map,id)=>typeof id==="string"&&map.has(id)&&Date.now()-map.get(id)<=OFFICIAL_ID_TTL;
+const legacyOpaque=id=>typeof id==="string"&&/^[A-Za-z0-9_\-]{40,}={0,2}$/.test(id);
 async function resolveKbId(kbId, toolName) {
-  // 合法 IMA base64url ID：40+ 字符，仅含 A-Za-z0-9_-，以 = 结尾（如 YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY3ODkwYWJjZGVmZ2hpams9=）
-  const B64URL_RE = /^[A-Za-z0-9_\-]{40,}=$/;
-  if (kbId && B64URL_RE.test(kbId)) {
-    return kbId;
-  }
-
-  if (kbId) {
-    console.error(`[${toolName}] knowledge_base_id "${kbId}" 不是有效的 base64url 格式，自动解析...`);
-  } else {
-    console.error(`[${toolName}] knowledge_base_id 缺失，自动调用 search_knowledge_base 解析...`);
-  }
-
-  const resp = await imaPost("search_knowledge_base", {
-    query: "",
-    cursor: "",
-    limit: 20,
-  });
-
-  const kbList = resp?.knowledge_base_list || resp?.data?.knowledge_base_list || [];
-  console.error(`[${toolName}] search_knowledge_base 返回 ${kbList.length} 个知识库`);
-
-  if (kbList.length === 0) {
-    throw new Error("当前账号下没有可用的知识库。请先在 IMA 中创建知识库。");
-  }
-
-  if (kbList.length === 1) {
-    const autoId = kbList[0].knowledge_base_id || kbList[0].id || "";
-    console.error(`[${toolName}] 仅 1 个知识库，自动使用: ${kbList[0].name || kbList[0].title || "未命名"} (${autoId.slice(0, 20)}...)`);
-    return autoId;
-  }
-
-  // 多个知识库 → 返回列表让 AI 选择
-  const list = kbList.map((kb, i) => {
-    const id = kb.knowledge_base_id || kb.id || "";
-    const name = kb.name || kb.title || kb.description || "未命名";
-    return `  ${i + 1}. ${name} → knowledge_base_id: "${id}"`;
-  }).join("\n");
-
-  throw new Error(
-    `检测到 ${kbList.length} 个知识库，请指定目标知识库的 knowledge_base_id（base64url 格式）后重试：\n${list}\n\n` +
-    `提示：将上述 knowledge_base_id 传入 ${toolName} 的 knowledge_base_id 参数即可。`
-  );
+  if(legacyOpaque(kbId)||recentOfficial(officialWriteIds,kbId))return kbId;
+  throw new Error(`${toolName} 需要明确、有效的 OpenAPI knowledge_base_id。请先获取可写入的知识库列表并确认目标；不会自动替换为其他库。`);
 }
 
 // ──────────────────────────────────────────────────────────────
 // 工具调度
 // ──────────────────────────────────────────────────────────────
+function explicitReadId(id){
+  if(legacyOpaque(id)||recentOfficial(officialReadIds,id))return id;
+  throw new Error("必须明确提供官方 search_knowledge_base 或 get_addable_knowledge_base_list 返回的 OpenAPI ID；短标识需在当前桥接重新查询确认，不会用 Cookie 数字 ID 猜测或切换知识库。");
+}
+function pageInfo(data,key,max){
+  if(!Array.isArray(data?.[key]))throw new Error("IMA 官方接口响应格式异常，不可视为无结果");
+  return {items:data[key].slice(0,max),returned_count:Math.min(data[key].length,max),total_in_response:data[key].length,
+    is_end:data.is_end===true,next_cursor:typeof data.next_cursor==="string"?data.next_cursor:"",truncated:data[key].length>max};
+}
+function plainHighlight(value){
+  return typeof value==="string"?value.replace(/<\/?(?:em|mark|b|strong)(?:\s[^>]*)?>/gi,"").replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g,m=>({"&nbsp;":" ","&amp;":"&","&lt;":"<","&gt;":">","&quot;":'"',"&#39;":"'"}[m])).slice(0,8000):"";
+}
+function fileMeta(item){
+  const mediaId=typeof item?.media_id==="string"?item.media_id:null;
+  const mediaType=item?.media_type??null;
+  // Official directory results may represent a folder as media_type 99
+  // with its complete folder_<id> in media_id, rather than folder_id.
+  // Preserve the returned identifier verbatim; don't derive from a title.
+  const folderId=typeof item?.folder_id==="string"&&item.folder_id?item.folder_id:
+    (mediaId&&(Number(mediaType)===99||mediaId.startsWith("folder_"))?mediaId:null);
+  return {media_id:folderId?null:mediaId,title:String(item?.title||item?.name||"").slice(0,1000),
+    folder_id:folderId,parent_folder_id:item?.parent_folder_id||null,media_type:mediaType};
+}
 async function dispatchTool(name, args) {
   args = args || {};
   switch (name) {
+    case "get_bridge_status":return {bridge_build:BRIDGE_BUILD,upstream_version:SERVER_VERSION,reference_schema:"indexed-evidence-v1"};
+    case "search_knowledge_base":{
+      const data=await imaPost("search_knowledge_base",{query:args.query,cursor:args.cursor??"",limit:args.limit??20});
+      const result=pageInfo(data,"info_list",20);
+      rememberOfficial(result.items);
+      return {...result,bridge_build:BRIDGE_BUILD,items:result.items.map(i=>({openapi_id:officialIdOf(i),name:officialNameOf(i)}))};
+    }
+    case "search_knowledge":{
+      const id=explicitReadId(args.knowledge_base_id);
+      if(!args.query?.trim())throw new Error("Search query is required");
+      const data=await imaPost("search_knowledge",{knowledge_base_id:id,query:args.query,cursor:args.cursor??""});
+      const result=pageInfo(data,"info_list",100);
+      return {...result,knowledge_base_id:id,bridge_build:BRIDGE_BUILD,items:result.items.map(i=>{
+        const excerpt=plainHighlight(i.highlight_content);return {...fileMeta(i),excerpt,excerpt_truncated:typeof i.highlight_content==="string"&&i.highlight_content.length>8000,evidence_status:excerpt?"official_search_excerpt":"title_only"};
+      })};
+    }
+    case "list_knowledge_files":{
+      const id=explicitReadId(args.knowledge_base_id);
+      const data=await imaPost("get_knowledge_list",{knowledge_base_id:id,cursor:args.cursor??"",limit:args.limit??50,...(args.folder_id?{folder_id:args.folder_id}:{})});
+      const page=pageInfo(data,"knowledge_list",50);
+      return {...page,knowledge_base_id:id,items:page.items.map(fileMeta),current_path:Array.isArray(data.current_path)?data.current_path.map(fileMeta):[],bridge_build:BRIDGE_BUILD};
+    }
+
     // ─── 读取类 ───
+    case "preview_knowledge_file": {
+      try {
+        const info=await imaPost("get_media_info",{media_id:args.media_id});
+        if(info?.notebook_ext_info?.notebook_id){
+          const doc=await imaPost("get_doc_content",{note_id:String(info.notebook_ext_info.notebook_id),target_content_format:0},NOTE_PREFIX);
+          const text=typeof doc?.content==="string"?doc.content:"";
+          return {status:text?"text_preview":"unavailable",preview:text.slice(0,20000),preview_truncated:text.length>20000};
+        }
+        const url=info?.url_info?.url,headers=info?.url_info?.headers||{};
+        if(!url)return {status:"unavailable",message:"官方接口没有返回可访问原文地址，请在 IMA 查看"};
+        let parsed;try{parsed=new URL(url);}catch{return {status:"unavailable"};}
+        const host=parsed.hostname.toLowerCase();
+        if(parsed.protocol!=="https:"||parsed.username||parsed.password||(parsed.port&&parsed.port!=="443")||!(host==="ima.qq.com"||host.endsWith(".myqcloud.com")||host.endsWith(".qcloud.com")||host.endsWith(".qq.com")))return {status:"unavailable",message:"请通过 IMA 官方入口查看"};
+        if(!Object.keys(headers).length)return {status:"direct_view",direct_url:parsed.href,message:"已获官方授权地址，点击在 DSH 浏览器中查看；访问是否成功由浏览器确认"};
+        const preview=await downloadAndParse(url,headers,info.media_type);
+        return {status:preview.text?"text_preview":"unavailable",preview:preview.text||"",preview_truncated:!!preview.truncated,message:preview.warning||""};
+      } catch(error){
+        if(error.imaCode===220030)return {status:"permission_denied",permission_code:220030,message:"订阅库原文请在 IMA 客户端查看"};
+        throw error;
+      }
+    }
     case "get_media_info": {
       const info = await imaPost("get_media_info", { media_id: args.media_id });
       // 笔记类：自动拉取正文（OpenAPI 的 get_media_info 只回内部 chrome://note 链接）
@@ -1484,6 +1210,13 @@ async function dispatchTool(name, args) {
           info.note_content_error = `笔记正文读取失败：${e.message || e}`;
         }
       }
+      if(info?.url_info && typeof info.url_info === "object") {
+        const {headers,...safe}=info.url_info;
+        // Signed URL, if present, is an ephemeral access link, not a citation.
+        // Preserve the explicit media lookup URL but do not return raw auth headers.
+        info.url_info=safe;
+        if(headers && Object.keys(headers).length) info.url_info.authorization_required=true;
+      }
       return info;
     }
 
@@ -1497,11 +1230,13 @@ async function dispatchTool(name, args) {
         NOTE_PREFIX
       );
 
-    case "get_addable_knowledge_base_list":
-      return imaPost("get_addable_knowledge_base_list", {
-        cursor: args.cursor ?? "",
-        limit: args.limit ?? 20,
+    case "get_addable_knowledge_base_list": {
+      const data=await imaPost("get_addable_knowledge_base_list", {
+        cursor:args.cursor??"",limit:args.limit??20,
       });
+      rememberOfficial(data?.addable_knowledge_base_list,{writable:true});
+      return data;
+    }
 
     // ─── 写入类 ───
     case "import_urls": {
@@ -1548,13 +1283,7 @@ async function dispatchTool(name, args) {
     case "upload_file": {
       const ufKbId = await resolveKbId(args.knowledge_base_id, "upload_file");
       const filePath = args.file_path;
-      if (!fs.existsSync(filePath)) {
-        throw new Error(`文件不存在：${filePath}`);
-      }
-
-      // Step 1: 获取文件信息
-      const fileInfo = getFileInfo(filePath);
-      console.error(`[upload_file] 文件信息：${JSON.stringify(fileInfo)}`);
+      const fileInfo = await getFileInfo(filePath);
 
       // Step 2: 检查重名
       const checkResp = await imaPost("check_repeated_names", {
@@ -1573,7 +1302,7 @@ async function dispatchTool(name, args) {
           .replace(/[-:T]/g, "")
           .slice(0, 14);
         fileInfo.file_name = `${baseName}_${ts}.${ext}`;
-        console.error(`[upload_file] 文件名重复，重命名为：${fileInfo.file_name}`);
+        console.error("[upload_file] 文件名重复，使用独立名称");
       }
 
       // Step 3: 创建媒体，获取 COS 上传凭证
@@ -1588,17 +1317,19 @@ async function dispatchTool(name, args) {
       const mediaId = createResp.media_id;
       const cosCredential = createResp.cos_credential;
 
-      if (!cosCredential) {
+      if (!mediaId || !cosCredential) {
         throw new Error("create_media 未返回 COS 上传凭证");
       }
 
       // Step 4: 上传到 COS
       console.error(`[upload_file] 开始上传到 COS...`);
-      await uploadToCos(cosCredential, filePath, fileInfo.content_type);
+      try {await uploadToCos(cosCredential, filePath, fileInfo.content_type, fileInfo);}
+      catch (err) { throw new Error(`上传阶段失败（media_id=${mediaId}）。可能已经创建媒体；请先核查状态，勿盲目重试。原因：${err.message}`); }
       console.error(`[upload_file] COS 上传完成`);
 
       // Step 5: 添加到知识库
-      const addResp = await imaPost("add_knowledge", {
+      let addResp;
+      try { addResp = await imaPost("add_knowledge", {
         media_type: fileInfo.media_type,
         media_id: mediaId,
         title: fileInfo.file_name,
@@ -1609,13 +1340,13 @@ async function dispatchTool(name, args) {
           file_name: fileInfo.file_name,
         },
         ...(args.folder_id ? { folder_id: args.folder_id } : {}),
-      });
+      }); } catch (err) { throw new Error(`媒体已上传（media_id=${mediaId}），添加至目标库的结果未知。先核查目标库，勿重复上传。原因：${err.message}`); }
 
       return {
         success: true,
         media_id: addResp.media_id || mediaId,
         file_name: fileInfo.file_name,
-        knowledge_base_id: args.knowledge_base_id,
+        knowledge_base_id: ufKbId,
         message: `文件「${fileInfo.file_name}」已成功上传到知识库`,
       };
     }
@@ -1624,7 +1355,7 @@ async function dispatchTool(name, args) {
     case "ask_knowledge_base": {
       // 直接使用传入的 knowledge_base_id，不做 base64 解码
       // 调用方应使用 list_knowledge_bases_full 返回的数字格式 ID
-      return askKnowledgeBase(args.question, args.knowledge_base_id);
+      return askKnowledgeBase(args.question,args.knowledge_base_id,{strictEvidence:args.evidence_mode!=="diagnostic",skipOriginalLookup:args.skip_original_lookup===true});
     }
 
     case "list_knowledge_bases_full": {
@@ -1632,19 +1363,22 @@ async function dispatchTool(name, args) {
       // 失败则回退到 get_home_page_data（需 knowledge_base_id 参数）
       let resp;
       let usedEndpoint = "";
+      const candidatesOf = r => [r?.knowledge_base_list,r?.data?.knowledge_base_list,r?.knowledge_list_rsp,r?.data?.knowledge_list_rsp,r?.knowledge_list,r?.data?.knowledge_list,r?.results,r?.data?.results];
+      const recognized = r => candidatesOf(r).some(x => Array.isArray(x) || (x && typeof x==="object" && ["knowledge_list","list","items","knowledge_base_list","results"].some(k=>Array.isArray(x[k]))));
       try {
         resp = await imaCookiePost("knowledge_tab_reader/list_knowledge_bases", {});
         usedEndpoint = "list_knowledge_bases";
       } catch (e) {
-        console.error(`[Cookie] list_knowledge_bases 失败：${e.message}，回退到 get_home_page_data`);
+        throwIfAborted(); console.error("[Cookie] list_knowledge_bases 失败，回退到 get_home_page_data");
       }
-      if (!resp || (!resp.knowledge_base_list && !resp.knowledge_list_rsp)) {
+      if (!resp || !recognized(resp)) {
         resp = await imaCookiePost("knowledge_tab_reader/get_home_page_data", {
           knowledge_base_id: "",
           need_folder_number: args.need_folder_number ?? true,
         });
         usedEndpoint = usedEndpoint || "get_home_page_data";
       }
+      if (!recognized(resp)) throw new Error("IMA 知识库列表响应格式未知，不能当作空库");
       // 尝试多种响应结构提取知识库列表
       let kbList = [];
       const candidates = [
@@ -1692,43 +1426,39 @@ async function dispatchTool(name, args) {
       // 保留原始字段展开，确保 ask_knowledge_base 能拿到正确 ID
       const normalized = kbList.map((kb) => ({
         ...kb,
-        cookie_knowledge_base_id: kb?.knowledge_base_id || kb?.id || kb?.kb_id || "",
+        cookie_knowledge_base_id: kb?.cookie_knowledge_base_id || kb?.knowledge_base_id || kb?.id || kb?.kb_id || "",
       }));
 
       // ── 内部调用 OpenAPI 获取 base64url ID ──
-      let openapiKbs = [];
+      let openapiKbs = [], mappingComplete=false;
       try {
-        const opResp = await imaPost("search_knowledge_base", { query: "", cursor: "", limit: 20 });
-        openapiKbs = opResp?.info_list || [];
-        if (!Array.isArray(openapiKbs)) openapiKbs = [];
-      } catch (e) {
-        // OpenAPI 调用失败不影响 Cookie 数据，openapi_knowledge_base_id 留空
-      }
-
-      // ── 按名称匹配，合并 base64url ID ──
-      for (const kb of normalized) {
-        const basicInfo = kb.basic_info || {};
-        const cookieName = (
-          kb.name || kb.title || kb.knowledge_base_name ||
-          basicInfo.name || basicInfo.title || basicInfo.knowledge_base_name ||
-          ""
-        ).toLowerCase().trim();
-        let match = null;
-        if (cookieName && openapiKbs.length > 0) {
-          match = openapiKbs.find(opKb => {
-            const opName = (opKb.name || opKb.kb_name || opKb.title || opKb.knowledge_base_name || "").toLowerCase().trim();
-            return opName === cookieName;
-          });
-          if (!match) {
-            match = openapiKbs.find(opKb => {
-              const opName = (opKb.name || opKb.kb_name || opKb.title || opKb.knowledge_base_name || "").toLowerCase().trim();
-              const cn = cookieName.replace(/[\s\-_]+/g, "");
-              const on = opName.replace(/[\s\-_]+/g, "");
-              return cn === on || cn.includes(on) || on.includes(cn);
-            });
-          }
+        let cursor="";
+        const seen=new Set();
+        for(let page=0;page<10;page++){
+          throwIfAborted();
+          const op=await imaPost("search_knowledge_base",{query:"",cursor,limit:20});
+          const list=op?.info_list||op?.knowledge_base_list;
+          if(!Array.isArray(list))break;
+          rememberOfficial(list);
+          openapiKbs.push(...list);
+          const next=op.next_cursor||op.nextCursor||"";
+          if(!next){mappingComplete=op.is_end===true || (op.is_end!==false && op.has_more!==true && list.length<20);break;}
+          if(seen.has(next))break;
+          seen.add(next);cursor=next;
         }
-        kb.openapi_knowledge_base_id = match?.kb_id || match?.knowledge_base_id || "";
+      } catch(e){throwIfAborted();openapiKbs=[];}
+      if(!mappingComplete)openapiKbs=[];
+
+      // Only one-to-one EXACT title matches are candidates. Names do not
+      // prove account identity; no fuzzy/substring/ambiguous mapping.
+      const nameOf = k => officialNameOf(k).toLocaleLowerCase();
+      const buckets = list => { const map=new Map(); for(const item of list){const key=nameOf(item);if(!key)continue;const a=map.get(key)||[];a.push(item);map.set(key,a);}return map; };
+      const cookieNames=buckets(normalized), openNames=buckets(openapiKbs);
+      for (const kb of normalized) {
+        const n=nameOf(kb), same=cookieNames.get(n), matches=openNames.get(n);
+        const match=same?.length===1&&matches?.length===1 ? matches[0] : null;
+        kb.openapi_knowledge_base_id = match?officialIdOf(match):"";
+        kb.openapi_id_match = match ? "unique-title-candidate" : "unverified";
       }
 
       // ── 生成 ID 摘要 ──
@@ -1744,10 +1474,11 @@ async function dispatchTool(name, args) {
         knowledge_bases: normalized,
         knowledge_base_count: count,
         openapi_id_count: normalized.filter(kb => kb.openapi_knowledge_base_id).length,
+        openapi_mapping_complete:mappingComplete,
         id_summary: idSummary,
         usage: {
           "调用 ask_knowledge_base 时": "使用 cookie_knowledge_base_id",
-          "调用其他所有工具时": "使用 openapi_knowledge_base_id",
+          "调用其他所有工具时": "openapi_knowledge_base_id 仅为唯一同名候选，写入前必须通过 get_addable_knowledge_base_list 确认目标",
         },
       };
     }
@@ -1761,20 +1492,39 @@ async function dispatchTool(name, args) {
 // MCP Server
 // ──────────────────────────────────────────────────────────────
 const server = new Server(
-  { name: SERVER_NAME, version: SERVER_VERSION },
+  { name: SERVER_NAME, version: SERVER_VERSION+"+ima-dsh."+BRIDGE_BUILD },
   { capabilities: { tools: {} } }
 );
 
+function validateToolInput(value,schema,key="arguments") {
+  if(schema.enum&&!schema.enum.includes(value))throw new Error(`${key} has invalid value`);
+  if(schema.type==="object") {
+    if(!value||typeof value!=="object"||Array.isArray(value))throw new Error(`${key} must be an object`);
+    for(const k of schema.required||[])if(value[k]===undefined)throw new Error(`${k} is required`);
+    for(const [k,v] of Object.entries(value))if(schema.properties?.[k])validateToolInput(v,schema.properties[k],k);
+  } else if(schema.type==="boolean" && typeof value!=="boolean")throw new Error(`${key} must be a boolean`);
+  else if(schema.type==="string" && (typeof value!=="string"||value.length>300_000))throw new Error(`${key} must be a bounded string`);
+  else if(schema.type==="integer" && (!Number.isInteger(value)||(schema.minimum!==undefined&&value<schema.minimum)||(schema.maximum!==undefined&&value>schema.maximum)))throw new Error(`${key} is outside integer bounds`);
+  else if(schema.type==="array") {
+    if(!Array.isArray(value)||value.length>(schema.maxItems??1000)||value.length<(schema.minItems??0))throw new Error(`${key} is outside array bounds`);
+    if(schema.items)for(const item of value)validateToolInput(item,schema.items,key);
+  }
+}
+
 // 列出工具
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: TOOLS,
+  tools: TOOLS.map(tool=>({...tool,annotations:{readOnlyHint:!['import_urls','create_note','add_note_to_knowledge_base','upload_file'].includes(tool.name),destructiveHint:false,idempotentHint:!['import_urls','create_note','add_note_to_knowledge_base','upload_file'].includes(tool.name),openWorldHint:true}})),
 }));
 
 // 调用工具
-server.setRequestHandler(CallToolRequestSchema, async (request) => {
+server.setRequestHandler(CallToolRequestSchema, async (request, context) => {
   const { name, arguments: args } = request.params;
   try {
-    const data = await dispatchTool(name, args);
+    const input = args ?? {};
+    const definition = TOOLS.find(t=>t.name===name);
+    if (!definition) throw new Error("未知工具");
+    validateToolInput(input, definition.inputSchema);
+    const data = await runRequest(context?.signal, () => dispatchTool(name,input));
     return {
       content: [
         {
@@ -1834,4 +1584,4 @@ if (process.env.IMA_BRIDGE_NO_START !== "1") {
   });
 }
 
-export { checkRagCookieShape, askKnowledgeBase };
+export { checkRagCookieShape, askKnowledgeBase, dispatchTool, resolveKbId, downloadAndParse };

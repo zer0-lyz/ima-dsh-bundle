@@ -18,7 +18,8 @@ export function getImaToolStatus(tools, scope) {
     const available = connections.flatMap(connection => connection.available);
     const ready = connections.find(connection => connection.state === 'tools-visible')?.server;
     const state = ready ? 'tools-visible' : 'tools-missing';
-    return { state, available, connections, ready: ready ?? null, limitation: LIMITATION, recommendation: recommend(state, ready) };
+    const bridgeVisible=ready==='ima-plugin'?Boolean(tools.get('mcp__ima-plugin__get_bridge_status',scope)):null;
+    return { state, available, connections, ready: ready ?? null, bridge_visible:bridgeVisible, limitation: LIMITATION, recommendation: recommend(state, ready)+(bridgeVisible===false?'；IMA 桥接为旧进程，请在 DSH 连接器中单独关闭并重新启用 ima-plugin 后再查询。':'') };
   } catch {
     return { state: 'unknown', available: [], limitation: 'Tool visibility could not be checked; connection and credentials not checked.', recommendation: recommend('unknown') };
   }

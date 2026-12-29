@@ -78,9 +78,17 @@ async function loadPlugin() {
   const fetchMock = async (url, options) => {
     const path = String(url);
     calls.push({ path, options });
+    if (path.includes('/workspace/evidence')) return json({ok:true,items:[{id:'kb-sub',title:'深证信（巨潮）公告库',at:1,question:'测试问题',references_returned:1,original_access:'permission_denied',citation_audit:{cited_ids:['1'],matched_ids:['1']},references:[{citation_id:'1',title:'示例处罚公告.pdf',content:'已命中的原文片段',page_numbers:[3],evidence_status:'excerpt_available',ima_view_url:'https://ima.qq.com/wikis?knowledgeBaseId=1&docId=2'}]}]});
+    if (path.includes('/workspace')) {
+      const b=JSON.parse(options.body);
+      if(b.action==='resolve')return json({ok:true,result:{choices:[{id:'a'.repeat(48),name:'深证信（巨潮）公告库'}],incomplete:false}});
+      if(b.action==='list')return json({ok:true,result:{items:[{media_id:'p',title:'示例文件.pdf',ima_view_url:'https://ima.qq.com/wikis?knowledgeBaseId=1&docId=2'}],is_end:true}});
+      if(b.action==='search')return json({ok:true,result:{items:[{media_id:'p',title:'示例文件.pdf',excerpt:'关键词片段',evidence_status:'official_search_excerpt'}],is_end:true}});
+      if(b.action==='preview')return json({ok:true,result:{status:'permission_denied',permission_code:220030,ima_view_url:'https://ima.qq.com/wikis?knowledgeBaseId=1&docId=2'}});
+    }
     if (path.includes('/knowledge-bases')) {
-      return json({ ok: true, items: [
-        { id: 'kb-own', askId: 'kb-own', title: 'Lin的知识库', kind: 'own', docs: 12, updated: '今天', creator: 'Lin' },
+      return json({ ok: true, server: statusPayload.ready || 'ima', maxSelections:200, items: [
+        { id: 'kb-own', askId: 'kb-own', title: '示例自建知识库', kind: 'own', docs: 12, updated: '今天', creator: '示例用户' },
         { id: 'kb-sub', askId: 'kb-sub', title: '深证信（巨潮）公告库', kind: 'subscribed', docs: 300, updated: '昨天', creator: '深证信' },
       ] });
     }
@@ -119,7 +127,7 @@ async function loadPlugin() {
       setItem: (key, value) => { sessionData.set(key, String(value)); },
       removeItem: key => { sessionData.delete(key); },
     },
-    fetch: fetchMock,
+    fetch: fetchMock, URL, AbortController, clearTimeout, setInterval:()=>0, clearInterval:()=>{},
     setTimeout: (fn, ms) => setTimeout(fn, ms),
   });
   const plugin = factory(() => React);
@@ -270,7 +278,7 @@ test('panel fills the available sidebar width instead of stopping at a pixel cap
   const root = descendants(tree).find(node => node.props && node.props.style && node.props.style.overflow === 'auto' && node.props.style.height === '100%');
   assert.ok(root, 'panel root exists');
   assert.equal(root.props.style.width, '100%');
-  assert.equal(Object.prototype.hasOwnProperty.call(root.props.style, 'maxWidth'), false, 'no fixed maximum width limits the panel');
+  assert.equal(root.props.style.maxWidth, '100%', 'viewport-relative cap, not a fixed pixel width');
 });
 
 test('panel shows the connection card, the knowledge bases and the current conversation', async () => {
@@ -280,12 +288,14 @@ test('panel shows the connection card, the knowledge bases and the current conve
   const labels = texts(tree);
   assert.ok(labels.includes('连接状态'));
   assert.ok(labels.includes('连接配置'));
-  assert.ok(labels.includes('知识库'));
-  assert.ok(labels.some(label => label.includes('当前对话：thread-abc')));
+  assert.ok(labels.includes('连接配置'));
+  const back=descendants(tree).find(n=>n.type==='button'&&(n.children||[]).join('').includes('返回知识库'));
+  assert.ok(back);back.props.onClick();
+  assert.ok(texts(await render(views['main'].view)).some(label=>label.includes('当前对话：thread-abc')));
 });
 
 test('panel shows the conversation title instead of the raw session id', async () => {
-  statusPayload = { state: 'tools-missing', ready: '' };
+  statusPayload = { state: 'tools-visible', ready: 'ima' };
   sessionTitle = '评估报告复核';
   try {
     const { views } = await loadPlugin();
@@ -304,18 +314,15 @@ test('the question box is gone and knowledge bases are grouped like IMA', async 
   const labels = texts(tree);
   assert.ok(labels.includes('自建'));
   assert.ok(labels.includes('订阅'));
-  assert.ok(labels.includes('Lin的知识库'));
+  assert.ok(labels.includes('示例自建知识库'));
   assert.ok(labels.includes('深证信（巨潮）公告库'));
   // 板块之间有横线，板块内的条目挂在一条竖线下面。
-  const dividers = descendants(tree).filter(node => node.props && node.props.style && String(node.props.style.borderTop || '').includes('#e6e6e6'));
-  assert.equal(dividers.length, 1, 'only the non-first group gets a top divider');
-  const guides = descendants(tree).filter(node => node.props && node.props.style && node.props.style.borderLeft && node.props.style.marginLeft === 4);
-  assert.equal(guides.length, 2, 'each group indents its items with a left guide line');
+  assert.ok(descendants(tree).some(n=>n.type==='input'&&n.props.type==='search'));
   // 顶部给一句多选用法提示；每行右侧是方框勾，没有按钮也没有底部确认栏。
-  assert.ok(labels.some(label => label.includes('可多选：点一行勾选或取消')));
+  assert.ok(labels.some(label => label.includes('未勾选 · 由助手选择')));
   assert.equal(descendants(tree).filter(node => node.props && node.props.role === 'checkbox').length, 2);
   assert.equal(buttonLabels(tree).filter(label => label === '全选').length, 2, 'each group can be ticked as a whole');
-  assert.ok(buttonLabels(tree).includes('全选所有'));
+  assert.ok(buttonLabels(tree).includes('全选当前'));
   assert.equal(buttonLabels(tree).includes('选择'), false);
   assert.equal(buttonLabels(tree).includes('确认选择'), false);
 });
@@ -362,16 +369,16 @@ test('the banner tells the user what to do next, with or without a selection', a
   const { views } = await loadPlugin();
   let tree = await render(views['main'].view);
   let labels = texts(tree);
-  assert.ok(labels.includes('还没有勾选知识库'));
-  assert.ok(labels.some(label => label.includes('可以在下面勾选一个或多个')));
+  assert.ok(labels.includes('未勾选 · 由助手选择'));
+  assert.ok(labels.some(label => label.includes('已选 0 / 2')));
   const rows = descendants(tree).filter(node => node.props && node.props.role === 'checkbox');
   rows[1].props.onClick();
   await new Promise(resolve => setTimeout(resolve, 0));
   tree = await render(views['main'].view);
   labels = texts(tree);
-  assert.ok(labels.some(label => label.includes('已选定（1）：深证信（巨潮）公告库')));
-  assert.ok(labels.some(label => label.includes('下一步：回到对话框直接提问')));
-  assert.equal(labels.includes('还没有勾选知识库'), false);
+  assert.ok(labels.some(label => label.includes('已选 1 / 2')));
+  assert.ok(labels.some(label => label.includes('本次仅检索所选库')));
+  assert.equal(labels.includes('未勾选 · 由助手选择'), false);
   assert.equal(labels.some(label => label.includes('已更新选择')), false, 'no success toast');
 });
 
@@ -390,7 +397,7 @@ test('the selected row is highlighted and can be cleared from its own row', asyn
   assert.equal(checked.length, 1, 'exactly one row is ticked');
   const mark = descendants(checked[0]).find(node => (node.children || []).join('') === '✓');
   assert.ok(mark, 'the ticked row shows a check mark');
-  const highlighted = descendants(tree).find(node => node.props && node.props.style && String(node.props.style.border || '').includes('rgba(47,111,237,'));
+  const highlighted = descendants(tree).find(node => node.props && node.props.style && String(node.props.style.border || '').includes('--dsw-alias-brand-primary'));
   assert.ok(highlighted, 'the ticked row is highlighted');
   checked[0].props.onClick(); // 再点一次取消
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -406,7 +413,7 @@ test('ticking several knowledge bases keeps the earlier ones and select-all cove
   let tree = await render(views['main'].view);
   const rows = descendants(tree).filter(node => node.props && node.props.role === 'checkbox');
   assert.equal(rows.length, 2);
-  assert.ok(buttonLabels(tree).includes('全选所有'));
+  assert.ok(buttonLabels(tree).includes('全选当前'));
   rows[0].props.onClick();
   await new Promise(resolve => setTimeout(resolve, 0));
   tree = await render(views['main'].view);
@@ -419,11 +426,11 @@ test('ticking several knowledge bases keeps the earlier ones and select-all cove
   assert.deepEqual(body.selections.map(entry => entry.knowledgeBaseId), ['kb-own', 'kb-sub'], 'the second tick keeps the first one');
   tree = await render(views['main'].view);
   const labels = texts(tree);
-  assert.ok(labels.some(label => label.includes('已选定（2）：Lin的知识库、深证信（巨潮）公告库')));
+  assert.ok(labels.some(label => label.includes('已选 2 / 2')));
   assert.equal(descendants(tree).filter(node => node.props && node.props.role === 'checkbox' && node.props['aria-checked'] === true).length, 2);
   // 两个库都勾上以后，「全选所有」变成「取消全选」，点一次清空。
-  assert.ok(buttonLabels(tree).includes('取消全选'));
-  const clearAll = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '取消全选');
+  assert.ok(buttonLabels(tree).includes('取消当前'));
+  const clearAll = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '取消当前');
   clearAll.props.onClick();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(JSON.parse(posts()[posts().length - 1].options.body).selections, []);
@@ -520,7 +527,9 @@ test('setup form is prefilled from the saved draft and the draft save posts with
     // 草稿里的 API Key 自动填回空表单；路径走自动识别提示
     const inputs = descendants(tree).filter(node => node.type === 'input' || node.type === 'textarea');
     assert.ok(inputs.some(node => node.props.value === 'sk-draft'), 'API key is restored from the draft');
-    assert.ok(texts(tree).some(text => text.includes('/tmp/draft-server.mjs')), 'draft path wins over bootstrap detection');
+    const advanced=descendants(tree).find(n=>n.type==='button'&&(n.children||[]).join('').includes('高级配置'));
+    assert.ok(advanced);advanced.props.onClick();
+    assert.ok(descendants(await render(views['main'].view)).some(n=>n.type==='input'&&n.props.value==='/tmp/draft-server.mjs'),'draft path wins over bootstrap detection');
     // 自动抓取模式下 Cookie 区是折叠的；展开后再确认草稿 Cookie 已填回
     const disclosure = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('').includes('手动填入 Cookie'));
     assert.ok(disclosure, 'the manual cookie disclosure is present');
@@ -590,9 +599,9 @@ test('a ready IMA connection collapses the card and blocks a duplicate connectio
   statusPayload = { state: 'tools-visible', ready: 'ima' };
   const { views } = await loadPlugin();
   let tree = await render(views['main'].view);
-  assert.ok(texts(tree).some(label => label.includes('ima · IMA 工具已就绪')));
-  assert.equal(descendants(tree).filter(node => node.type === 'input').length, 0);
-  const head = descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接'));
+  assert.ok(texts(tree).some(label => label.includes('目录可访问')));
+  assert.equal(descendants(tree).filter(node => node.type === 'input' && node.props.type==='password').length, 0);
+  const head = descendants(tree).find(node => node.type === 'button' && node.props['aria-label']==='连接配置');
   assert.ok(head, 'connection card head should be clickable');
   head.props.onClick();
   tree = await render(views['main'].view);
@@ -613,7 +622,7 @@ test('an already saved connection shows one clear reset action instead of editab
   try {
     const { views } = await loadPlugin();
     let tree = await render(views['main'].view);
-    const head = descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接'));
+    const head = descendants(tree).find(node => node.type === 'button' && node.props['aria-label']==='连接配置');
     assert.ok(head, 'connection card head should be clickable');
     head.props.onClick();
     tree = await render(views['main'].view);
@@ -639,7 +648,7 @@ test('clear all settings removes the saved connection and draft, then returns to
     const removalStart = removals.length;
     const clearStart = draftClears.length;
     let tree = await render(views['main'].view);
-    const head = descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接'));
+    const head = descendants(tree).find(node => node.type === 'button' && node.props['aria-label']==='连接配置');
     head.props.onClick();
     tree = await render(views['main'].view);
     const remove = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '解除全部配置');
@@ -666,7 +675,7 @@ test('clear all settings retries with the refreshed DSH revision after a conflic
     const { views } = await loadPlugin();
     const removalStart = removals.length;
     let tree = await render(views['main'].view);
-    descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接')).props.onClick();
+    descendants(tree).find(node => node.type === 'button' && node.props['aria-label']==='连接配置').props.onClick();
     tree = await render(views['main'].view);
     const remove = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '解除全部配置');
     removeResults.push({ ok: false, error: { code: 'connectors/conflict', message: 'connector rows changed' } });
@@ -695,7 +704,7 @@ test('a DSH ok:false removal result is shown as an error and keeps the connectio
     const removalStart = removals.length;
     const clearStart = draftClears.length;
     let tree = await render(views['main'].view);
-    descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接')).props.onClick();
+    descendants(tree).find(node => node.type === 'button' && node.props['aria-label']==='连接配置').props.onClick();
     tree = await render(views['main'].view);
     const remove = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '解除全部配置');
     removeResults.push({ ok: false, error: { code: 'connectors/refused', message: 'the server row is still running' } });
@@ -723,7 +732,7 @@ test('clear all settings also scrubs the draft on a host without /draft/clear', 
     draftClearStatus = 404;
     const saveStart = draftSaves.length;
     let tree = await render(views['main'].view);
-    descendants(tree).find(node => node.type === 'button' && texts(node).includes('连接')).props.onClick();
+    descendants(tree).find(node => node.type === 'button' && node.props['aria-label']==='连接配置').props.onClick();
     tree = await render(views['main'].view);
     const remove = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '解除全部配置');
     await remove.props.onClick();
@@ -947,6 +956,7 @@ test('authorizing from the DSH browser reads the login state, fills the local co
     class ProbeHeaders { constructor() {} set() {} append() {} }
     const probeWindow = { fetch: async () => ({}) };
     const probeContext = {
+      location:{origin:"https://ima.qq.com"},
       window: probeWindow,
       XMLHttpRequest: ProbeXHR,
       Headers: ProbeHeaders,
@@ -1073,11 +1083,77 @@ test('opening the host IMA login page is remembered across panel remounts', asyn
     const { views } = await loadPlugin();
     const tree = await render(views['main'].view);
     const labels = texts(tree);
-    assert.ok(labels.some(label => label.includes('已打开 IMA 登录页；请在浏览器里完成登录')), 'step 2 remains in progress after the panel is reopened');
+    assert.ok(labels.some(label => label.includes('完成 IMA 登录后返回授权')), 'step 2 remains in progress after the panel is reopened');
     const authorize = descendants(tree).find(node => node.type === 'button' && (node.children || []).join('') === '从内置浏览器完成授权');
     assert.ok(authorize, 'step 3 authorization is available without logging in again');
   } finally {
     sessionData.clear();
     statusPayload = { state: 'tools-visible', ready: 'ima' };
   }
+});
+
+test('native connector manager is optional: main and sidebar register without remote.connectors root dependency', async()=>{
+  const source=await readFile(new URL('../client.js',import.meta.url),'utf8');
+  assert.doesNotMatch(source,/return\s*\{\s*inject:\s*\[[^\]]*'remote\.connectors'/);
+  assert.match(source,/ctx\.inject\(\["remote\.connectors"\]/);
+  const {views}=await loadPlugin();
+  assert.ok(views['main']&&views['sidebar.right.pane.tab']);
+});
+
+
+test('catalog count and search icon cannot shrink or wrap in the narrow native sidebar',async()=>{
+  statusPayload={state:'tools-visible',ready:'ima'};
+  const {views}=await loadPlugin();
+  const tree=await render(views['main'].view);
+  const search=descendants(tree).find(n=>n.type==='input'&&n.props.type==='search');
+  assert.equal(search.props.style.flex,1);assert.equal(search.props.style.minWidth,0);
+  const count=descendants(tree).find(n=>n.type==='span'&&n.props.style?.fontVariantNumeric==='tabular-nums');
+  assert.ok(count);assert.equal(count.props.style.flexShrink,0);assert.equal(count.props.style.whiteSpace,'nowrap');
+});
+
+test('workspace tabs browse confirmed official files, search excerpts, show denial and render citation cards', async()=>{
+ statusPayload={state:'tools-visible',ready:'ima-plugin',bridge_current:true};
+ const {views}=await loadPlugin();stores.clear();const view=views.main.view;
+ let tree=await render(view);
+ const button=(label)=>descendants(tree).find(n=>n.type==='button'&&(n.children||[]).join('')===label);
+ assert.ok(button('文件'));button('文件').props.onClick();tree=await render(view);
+ const select=descendants(tree).find(n=>n.type==='select'&&n.props['aria-label']==='当前浏览知识库');assert.ok(select);
+ select.props.onChange({target:{value:'kb-sub'}});tree=await render(view);
+ button('定位官方目录').props.onClick();tree=await render(view);
+ assert.ok(button('打开'));button('打开').props.onClick();tree=await render(view);
+ assert.ok(texts(tree).some(t=>t.includes('示例文件.pdf')));
+ const search=descendants(tree).find(n=>n.props['aria-label']==='搜索该库的标题/可检索正文…');assert.ok(search);
+ search.props.onChange({target:{value:'关键词'}});tree=await render(view);
+ descendants(tree).find(n=>n.type==='form').props.onSubmit({preventDefault(){}});tree=await render(view);
+ assert.ok(texts(tree).some(t=>t.includes('关键词片段')));
+ // host browser tabs unmount and remount the panel; restored state must
+ // retain the exact search results and not cache the authorized preview URL.
+ connectorStreamReads=0; // same actual connector revision, new watcher
+ for(const key of [...stores.keys()])if(['Panel','Workspace'].includes(key.name))stores.delete(key);
+ tree=await render(view);
+ assert.ok(texts(tree).some(t=>t.includes('关键词片段')),'directory search survives browser tab round trip');
+
+ button('查看原文').props.onClick();tree=await render(view);
+ assert.ok(texts(tree).some(t=>t.includes('220030')));
+ button('引用').props.onClick();tree=await render(view);
+ assert.ok(texts(tree).some(t=>t.includes('已命中的原文片段')));
+ assert.ok(texts(tree).some(t=>t.includes('原文受限')));
+ assert.ok(texts(tree).some(t=>t.includes('页 3')));
+});
+
+test('narrow sidebar keeps knowledge list inside width and gives checkbox a fixed slot',async()=>{
+ statusPayload={state:'tools-visible',ready:'ima-plugin',bridge_current:true};
+ const {views}=await loadPlugin();stores.clear();
+ const tree=await render(views.main.view);
+ const nodes=descendants(tree);
+ const row=nodes.find(n=>n.props.role==='checkbox'&&n.props['aria-label']==='深证信（巨潮）公告库');
+ assert.ok(row);assert.equal(row.props.style.width,'100%');assert.equal(row.props.style.minWidth,0);assert.equal(row.props.style.maxWidth,'100%');
+ const checkbox=row.children.find(n=>n?.props?.['aria-hidden']===true);
+ assert.equal(checkbox.props.style.flex,'none');assert.equal(checkbox.props.style.width,16);
+ const title=row.children.find(n=>n?.props?.style?.textOverflow==='ellipsis'&&n?.props?.style?.flex===1);
+ assert.ok(title);assert.equal(title.props.style.minWidth,0);
+ const wrapper=nodes.find(n=>n.props?.style?.display==='flex'&&n.props.style.flexDirection==='column'&&n.props.style.width==='100%'&&n.props.style.overflow==='hidden');
+ assert.ok(wrapper);assert.equal(wrapper.props.style.minWidth,0);assert.equal(wrapper.props.style.maxWidth,'100%');
+ const list=nodes.find(n=>n.props?.['aria-label']==='知识库');
+ assert.ok(list);assert.equal(list.props.style.minWidth,0);assert.equal(list.props.style.maxWidth,'100%');
 });

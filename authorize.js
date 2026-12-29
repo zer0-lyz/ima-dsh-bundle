@@ -110,8 +110,7 @@ export function manualSnippet() {
   const accountReady = parts => /(?:^|;\\s*)IMA-TOKEN=[^;\\s]+/.test(parts) && /(?:^|;\\s*)IMA-UID=[^;\\s]+/.test(parts);
   const emit = parts => {
     console.log('%cIMA_COOKIE', 'font-weight:bold');
-    console.log(parts);
-    try { if (typeof copy === 'function') { copy(parts); console.log('已复制到剪贴板'); } } catch (e) {}
+    try { if (typeof copy === 'function') { copy(parts); console.log('已复制到剪贴板'); } else { console.error('请使用支持安全剪贴板复制的浏览器'); } } catch (e) {}
   };
   // 本地登录态只有 UID/TOKEN，服务端还需要页面真实请求头里的环境字段，不能早退只复制本地部分。
   const lower = k => String(k || '').toLowerCase();
@@ -178,7 +177,7 @@ function dataOf(result) {
   return parsed && parsed.data !== undefined ? parsed.data : parsed;
 }
 
-const isImaUrl = url => typeof url === 'string' && url.startsWith('https://ima.qq.com');
+export const isImaUrl = url => { try { const u=new URL(url); return u.origin==='https://ima.qq.com' && !u.username && !u.password; } catch {return false;} };
 
 async function listSessionTabs() {
   const result = await runOpencli(['browser', 'tab', 'list', '--session', SESSION], 20000);
@@ -189,6 +188,7 @@ async function listSessionTabs() {
 // 浏览器桥会把 x-ima-cookie 这类请求头脱敏（network 里只会看到 <redacted>），
 // 所以在页面里挂一个钩子，直接记录页面自己发请求时带上的真实值。
 const HOOK_JS = `(() => {
+  if(location.origin!=='https://ima.qq.com')return 'wrong-origin';
   if (window.__imaCap) return 'already';
   const cap = window.__imaCap = { v: '', n: 0 };
   const lower = k => String(k || '').toLowerCase();
@@ -216,6 +216,7 @@ const HOOK_JS = `(() => {
 
 // 装好钩子后替用户点一下侧栏，让页面自己发一条带 x-ima-cookie 的请求。
 const TRIGGER_JS = `(() => {
+  if(location.origin!=='https://ima.qq.com')return 'wrong-origin';
   try {
     const el = [...document.querySelectorAll('div,span,a,button')].find(node => (node.textContent || '').trim() === '知识库');
     if (el) { el.click(); return 'clicked'; }
@@ -226,6 +227,7 @@ const TRIGGER_JS = `(() => {
 // 页面请求头里的 x-ima-cookie 只有 IMA-GUID / PLATFORM 之类的环境字段，
 // 真正的登录态（UID / TOKEN / REFRESH-TOKEN）在页面的本地存储里，要一起拼上。
 const READ_JS = `(() => {
+  if(location.origin!=='https://ima.qq.com')return JSON.stringify({error:'wrong-origin'});
   const cap = window.__imaCap || {};
   let acct = {};
   try { acct = JSON.parse(localStorage.getItem('ima-universal-local-storage-accountInfo') || '{}'); } catch (e) {}
@@ -372,7 +374,7 @@ export async function captureCookie() {
     if (String(parts.cookie || '').trim().length >= 20) sawCookie = true;
     if (!parts.token || !parts.uid) continue;
     const cookie = assembleCookie(parts);
-    if (cookie.length >= 40) return { ok: true, cookie, bridge };
+    if (cookie.length >= 40 && /(?:^|;\s*)(?:IMA-GUID|PLATFORM|IMA-BKN)=[^;\s]+/i.test(cookie) && !/<redacted>/i.test(cookie)) return { ok: true, cookie, bridge };
   }
   if (sawCookie) {
     return {
@@ -408,6 +410,8 @@ export async function detectServerPath(home = os.homedir()) {
     path.join(home, 'ima-mcp-server', 'server.mjs'),
     path.join(home, '.config', 'ima', 'server.mjs'),
   );
+  for (const candidate of candidates) { if(await looksLikeImaServer(candidate)) return candidate; }
+  candidates.length=0;
   for (const base of ['Projects', 'Documents', 'code', 'dev', 'workspace']) {
     let entries = [];
     try { entries = await readdir(path.join(home, base), { withFileTypes: true }); } catch { entries = []; }

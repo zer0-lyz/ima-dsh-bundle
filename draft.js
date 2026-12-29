@@ -9,6 +9,9 @@ import path from 'node:path';
 import { stateDir } from './state-dir.js';
 
 const FILE = 'ima-guide-draft.json';
+const LIMITS={key:400,path:1000,client:400,cookie:16000};
+let draftQueue=Promise.resolve();
+function enqueue(operation){const result=draftQueue.then(operation);draftQueue=result.catch(()=>{});return result;}
 const CLEARED_MARK = '__ima_dsh_setup_cleared__';
 
 function stateFile() {
@@ -26,7 +29,7 @@ export function sanitizeDraft(input) {
     key: str(input.key, 400),
     path: str(input.path, 1000),
     client: str(input.client, 400),
-    cookie: str(input.cookie, 4000),
+    cookie: str(input.cookie, LIMITS.cookie),
     savedAt: str(input.savedAt, 100),
   };
   if (!draft.key && !draft.path && !draft.client && !draft.cookie) return null;
@@ -45,7 +48,8 @@ export async function readDraft() {
   }
 }
 
-export async function saveDraft(input) {
+export async function saveDraft(input) { return enqueue(async()=>{
+  for(const [field,max] of Object.entries(LIMITS))if(typeof input?.[field]==="string"&&input[field].trim().length>max)throw new Error("Draft field is too long");
   const draft = sanitizeDraft(input);
   if (!draft) throw new Error('Draft is empty or invalid');
   draft.savedAt = new Date().toISOString();
@@ -60,13 +64,13 @@ export async function saveDraft(input) {
     await unlink(temp).catch(() => {});
   }
   return draft;
-}
+});}
 
 /** 清除本地配置草稿；文件本来就不存在时视为已经清除。 */
-export async function clearDraft() {
+export async function clearDraft() { return enqueue(async()=>{
   try {
     await unlink(stateFile());
   } catch (error) {
     if (!error || error.code !== 'ENOENT') throw error;
   }
-}
+});}

@@ -10,7 +10,7 @@ import { stateDir } from './state-dir.js';
 
 const FILE = 'ima-guide-selection.json';
 const KINDS = new Set(['own', 'shared', 'subscribed', 'other']);
-const MAX_SELECTIONS = 50;
+export const MAX_SELECTIONS = 200;
 
 function stateFile() {
   return path.join(stateDir(), FILE);
@@ -29,6 +29,7 @@ export function sanitizeSelection(input) {
     id,
     askId: str(input.askId, 200) || null,
     askIdVerified: Boolean(str(input.askId, 200)),
+    server: str(input.server, 80) || null,
     unverifiedAskId: str(input.unverifiedAskId, 200) || null,
     openapiId: str(input.openapiId, 200),
     title: str(input.title, 200) || id,
@@ -70,7 +71,7 @@ function recordOf(entry) {
 }
 
 function emptyState() {
-  return { version: 2, last: null, byThread: {} };
+  return { version: 2, last: null, byThread: Object.create(null) };
 }
 
 export async function readState() {
@@ -79,7 +80,7 @@ export async function readState() {
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid selection state');
     if (data.byThread !== undefined && (!data.byThread || typeof data.byThread !== 'object' || Array.isArray(data.byThread))) throw new Error('Invalid selection state: byThread');
     const raw = data.byThread || {};
-    const byThread = {};
+    const byThread = Object.create(null);
     for (const [key, value] of Object.entries(raw)) {
       const record = recordOf(value);
       if (!record) throw new Error('Invalid selection state: conversation record');
@@ -110,6 +111,12 @@ function serializeWrite(operation) {
   return result;
 }
 
+function identity(value) {
+  if(typeof value!=="string"||!value.trim())throw new Error("Conversation identity is required");
+  if(value!==value.trim()||value.length>200)throw new Error("Invalid conversation identity");
+  return value;
+}
+
 function reply(record, threadId, source) {
   const selections = record ? record.selections : [];
   return { selections, selection: selections[0] || null, threadId, source };
@@ -117,16 +124,16 @@ function reply(record, threadId, source) {
 
 /** 只读取明确指定的对话，不回退最近选择。 */
 export async function getSelection(threadId) {
-  const wanted = str(threadId, 200);
+  const wanted = identity(threadId);
   if (!wanted) throw new Error('Conversation identity is required');
   const state = await readState();
-  if (wanted && state.byThread[wanted]) return reply(state.byThread[wanted], wanted, 'thread');
+  if (Object.hasOwn(state.byThread, wanted)) return reply(state.byThread[wanted], wanted, 'thread');
   return reply(null, wanted, 'none');
 }
 
 /** 空数组或没有 knowledgeBaseId 视为取消这个对话的选择。 */
 export async function setSelection(threadId, input) {
-  const key = str(threadId, 200);
+  const key = identity(threadId);
   if (!key) throw new Error('Conversation identity is required');
   return serializeWrite(async () => {
   const state = await readState();

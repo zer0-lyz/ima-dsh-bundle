@@ -3,6 +3,7 @@
 // 用法：node scripts/install-skill.mjs [--force]
 //   默认跳过已存在的同名 skill；--force 覆盖。
 //   目标目录默认 ~/.dsh/skills，可用 DSH_HOME 覆盖。
+import { syncManagedSkill } from '../managed-skill.js';
 import { cp, mkdir, readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -13,6 +14,11 @@ const source = resolve(here, '..', 'skills');
 const dshHome = process.env.DSH_HOME ? resolve(process.env.DSH_HOME) : join(homedir(), '.dsh');
 const target = join(dshHome, 'skills');
 const force = process.argv.includes('--force');
+if(process.argv.includes('--update-managed')){
+  const result=await syncManagedSkill();console.log(JSON.stringify(result));
+  if(result.status==='custom'||result.status==='unavailable')process.exitCode=2;
+  process.exit();
+}
 
 const exists = async (path) => {
   try {

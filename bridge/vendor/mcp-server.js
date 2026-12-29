@@ -8,6 +8,7 @@ export class Server {
     this.serverInfo = serverInfo;
     this.capabilities = options.capabilities || {};
     this.handlers = new Map();
+    this.pending = new Map();
     this.transport = undefined;
   }
 
@@ -23,19 +24,29 @@ export class Server {
   }
 
   _onMessage(message) {
-    if (!message || typeof message !== 'object') return;
+    if (!message || typeof message !== 'object' || message.jsonrpc !== '2.0') return;
+    if (message.method === 'notifications/cancelled') {
+      const pending=this.pending.get(message.params?.requestId);
+      pending?.abort(new Error('MCP request cancelled'));
+      return;
+    }
     const hasId = message.id !== undefined && message.id !== null;
-    if (!hasId) return; // notifications (initialized, cancelled, ...) need no reply
-    const { id, method, params } = message;
-    void this._dispatch(method, params || {}).then(
-      result => this.transport.send({ jsonrpc: '2.0', id, result }),
-      error => this.transport.send({ jsonrpc: '2.0', id, error: { code: error && error.code || -32603, message: (error && error.message) || String(error) } }),
-    ).catch(error => {
-      console.error('[mcp] failed to reply:', error && error.message ? error.message : error);
-    });
+    if (!hasId) return;
+    const {id,method,params}=message;
+    if (this.pending.has(id)) return;
+    if (this.pending.size>=32 && method==='tools/call') {
+      void this.transport.send({jsonrpc:'2.0',id,error:{code:-32000,message:'IMA busy; retry after other requests finish'}}).catch(()=>{});
+      return;
+    }
+    const controller=new AbortController();
+    this.pending.set(id,controller);
+    void this._dispatch(method,params||{},controller.signal).then(
+      result => { if (!controller.signal.aborted) return this.transport.send({jsonrpc:'2.0',id,result}); },
+      error => { if (!controller.signal.aborted) return this.transport.send({jsonrpc:'2.0',id,error:{code:error?.code||-32603,message:error?.message||String(error)}}); },
+    ).catch(()=>{console.error('[mcp] failed to reply');}).finally(()=>this.pending.delete(id));
   }
 
-  async _dispatch(method, params) {
+  async _dispatch(method, params, signal) {
     if (method === 'initialize') {
       const requested = params.protocolVersion;
       return {
@@ -51,6 +62,6 @@ export class Server {
       error.code = -32601;
       throw error;
     }
-    return handler({ method, params }, { signal: undefined });
+    return handler({ method, params }, { signal });
   }
 }

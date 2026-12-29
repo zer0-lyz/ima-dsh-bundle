@@ -107,7 +107,7 @@ test('malformed stored state and oversized selection fail closed without overwri
       assert.equal(await readFile(file, 'utf8'), original);
     }
     await writeFile(file, JSON.stringify({ byThread: {} }), 'utf8');
-    await assert.rejects(setSelection('a', Array.from({ length: 51 }, (_, i) => ({ id: `kb-${i}` }))), /Too many selected/);
+    await assert.rejects(setSelection('a', Array.from({ length: 201 }, (_, i) => ({ id: `kb-${i}` }))), /Too many selected/);
     assert.equal((await getSelection('a')).source, 'none');
   });
 });
