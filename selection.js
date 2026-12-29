@@ -5,17 +5,12 @@
  * 旧版本写的单条记录仍然能读出来（读的时候包成单元素数组）。
  */
 import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { stateDir } from './state-dir.js';
 
 const FILE = 'ima-guide-selection.json';
 const KINDS = new Set(['own', 'shared', 'subscribed', 'other']);
 const MAX_SELECTIONS = 50;
-
-function stateDir() {
-  const override = process.env.IMA_GUIDE_STATE_DIR;
-  return typeof override === 'string' && override.trim() ? override.trim() : path.join(os.homedir(), '.dsh');
-}
 
 function stateFile() {
   return path.join(stateDir(), FILE);
@@ -98,10 +93,10 @@ export async function readState() {
 }
 
 async function writeState(state) {
-  await mkdir(stateDir(), { recursive: true });
+  await mkdir(stateDir(), { recursive: true, mode: 0o700 });
   const temp = `${stateFile()}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
-    await writeFile(temp, JSON.stringify(state, null, 2) + '\n', 'utf8');
+    await writeFile(temp, JSON.stringify(state, null, 2) + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     await rename(temp, stateFile());
   } finally {
     await unlink(temp).catch(() => {});

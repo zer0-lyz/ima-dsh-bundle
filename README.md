@@ -33,7 +33,7 @@ node scripts/install-skill.mjs
 3. 在知识库列表勾选需要查询的库，然后回到当前对话提问；无需勾选时也可直接提问，由助手说明自动选择的范围。
 4. 用户可在 IMA 客户端按权限查看引用资料；原文不可用时应明确说明，不能将生成摘要冒充已核实原文。
 
-选择保存在本机 DSH 状态目录中，不应纳入公开仓库。更新插件后，Host 端和客户端的生效方式取决于当前 DSH 运行环境；如界面与后台不一致，请刷新并重新检查选择。
+选择与配置草稿保存在当前 `DSH_HOME`（未设置时仍为 `~/.dsh`）下；`IMA_GUIDE_STATE_DIR` 可显式覆盖。独立 DSH home 不会读取、迁移或清理默认 home 的旧记录；如需迁移旧草稿或选择，请在确认账号及目标环境后重新填写或勾选。状态文件不应纳入公开仓库。更新插件后，Host 端和客户端的生效方式取决于当前 DSH 运行环境；如界面与后台不一致，请刷新并重新检查选择。
 
 ### 内置桥接说明
 
@@ -53,13 +53,21 @@ npm test
 - 若出现 Token 刷新失败、`init_session` 返回 41，或问答返回 200 但内容为空/登录过期提示：在面板点「解除全部配置」，重新在内置浏览器登录 IMA，点「从内置浏览器完成授权」，再保存连接。只刷新旧 Token 未必能补齐缺失的环境字段。
 - 桥接会在发起问答前检查登录信息，并区分完整的正常回答、登录失败与上游空响应；不会再对空响应返回成功。诊断日志不输出 Cookie、Token 或 API Key。
 
-### 维护者发布
+#### 维护者发布
 
-`package.json` 的 `publishConfig` 指向 npm 官方公共仓库，发布后会同步到国内镜像。更新功能后先提升版本号，再登录并发布：
+`package.json` 的 `publishConfig` 指向 npm 官方公共仓库。GitHub、npm 和社区市场必须使用同一份已验收的 tarball，禁止仅通过开发目录链接判断发布成功。
 
 ```bash
-npm login --registry=https://registry.npmjs.org/
-npm publish
+npm test
+npm run verify:pack -- --out-dir ../ima-release
 ```
 
-`prepublishOnly` 会在发布前运行测试。不要将 npm Token 或 `.npmrc` 凭据提交到仓库。
+验证命令执行实际 `npm pack`、归档文件及相对模块引用检查、JS 语法检查、隔离环境的插件模拟注册与 MCP 握手；生成三个内容完全相同的候选资产：
+
+- `ima-dsh-bundle-<版本>.tgz`：用于 npm 发布及直接下载。
+- `local-ima-dsh-bundle-<版本>.tgz`：保留旧市场安装命名。
+- `local-ima-dsh-bundle.tgz`：固定文件名，供市场 `releases/latest/download` 自动检测。
+
+发布前核对版本、测试记录、归档 SHA-256。使用已验证的 tarball 进行 `npm publish ../ima-release/ima-dsh-bundle-<版本>.tgz --access public`；在 GitHub 对应正式版本上传三个相同资产；市场目录的 `tarball` 设置为 `https://github.com/zer0-lyz/ima-dsh-bundle/releases/latest/download/local-ima-dsh-bundle.tgz`。固定地址只在目标 release 已发布且下载验证通过后切换；不得指向尚不存在的资产。
+
+发布后从 npm 和 GitHub 重新下载，并核对版本、各自 digest/完整包及市场实际目录；旧市场固定版本安装若使用同仓库、同系列 `local-` 文件名，可在支持 release 更新的客户端检测新版本。直接安装不同命名资产的旧用户须先核对记录的来源，不应一律重装。真实客户端升级、登录、两会话知识库隔离、答案与可打开引用仍需另行验收。不要将 npm Token、`.npmrc` 或 IMA 凭据提交至仓库。

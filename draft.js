@@ -1,20 +1,15 @@
 /**
  * 连接配置草稿：把「填到一半」的表单记到本地后台，重开面板自动填回。
  *
- * 存储和连接器凭据同在 ~/.dsh 下的本地文件（可用 IMA_GUIDE_STATE_DIR 覆盖，测试用），
+ * 存储在当前 DSH_HOME 下（默认 ~/.dsh；IMA_GUIDE_STATE_DIR 可显式覆盖），
  * 只服务本机面板回填；不是同步到远端的凭据库。
  */
 import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { stateDir } from './state-dir.js';
 
 const FILE = 'ima-guide-draft.json';
 const CLEARED_MARK = '__ima_dsh_setup_cleared__';
-
-function stateDir() {
-  const override = process.env.IMA_GUIDE_STATE_DIR;
-  return typeof override === 'string' && override.trim() ? override.trim() : path.join(os.homedir(), '.dsh');
-}
 
 function stateFile() {
   return path.join(stateDir(), FILE);
