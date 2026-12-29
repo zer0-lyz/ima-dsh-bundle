@@ -13,6 +13,9 @@ const KNOWN=new Set([
  'fa7b8eeb8a9284bc07ebeffe924757823e4ede76326d5881a4f613768c5be96e'
 ]);
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+// Git/Windows can materialize CRLF without any semantic user edit. Compare
+// only this exact line-ending normalization; backup the actual raw bytes.
+const contentHash=bytes=>hash(Buffer.from(bytes.toString('utf8').replace(/\r\n/g,'\n'),'utf8'));
 const skillHome=(env,home)=>stateDir({...env,IMA_GUIDE_STATE_DIR:undefined},home);
 const bundled=()=>readFile(new URL('./skills/ima-knowledge-rag/SKILL.md',import.meta.url));
 async function inspect(env=process.env,home){
@@ -21,8 +24,8 @@ async function inspect(env=process.env,home){
  try{
   const parent=await lstat(dir),file=await lstat(dest);
   if(!parent.isDirectory()||parent.isSymbolicLink()||!file.isFile()||file.isSymbolicLink()||file.size>128*1024)return {status:'custom',root,dest};
-  const prev=await readFile(dest),digest=hash(prev);
-  return {status:digest===hash(next)?'current':KNOWN.has(digest)?'managed_outdated':'custom',root,dest,prev,next,digest};
+  const prev=await readFile(dest),digest=hash(prev),contentDigest=contentHash(prev);
+  return {status:contentDigest===contentHash(next)?'current':KNOWN.has(contentDigest)?'managed_outdated':'custom',root,dest,prev,next,digest};
  }catch(e){return {status:e.code==='ENOENT'?'bundled_only':'unavailable',root,dest};}
 }
 export async function managedSkillStatus(env=process.env,home){try{return (await inspect(env,home)).status;}catch{return 'unavailable';}}

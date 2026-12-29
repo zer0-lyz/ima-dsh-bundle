@@ -4,7 +4,7 @@
 
 - Support short opaque OpenAPI IDs only after official discovery, exact own/shared library fallback to the documented addable list, media_type 99 / folder_ folder navigation, and authenticated preview with transient navigation restoration. Respect subscription restrictions independently of title/directory access; a title-only hit is not body evidence.
 
-- Add bounded same-library multi-case refinement: maximum three distinct queries per search ID; separate query/citation namespaces retained in the sidebar; deduplicate by evidence-supported events, not media/citation count. After an original-file restriction is known, further RAG queries skip original-file requests. Refine recall with precise organization names, action phrases, candidate-title leads, and explicit false-positive exclusions. Detect shadowing legacy disk skills and safely sync exact known package versions with local backup; do not override custom skills.
+- Add bounded same-library multi-case refinement: maximum three distinct queries per search ID; separate query/citation namespaces retained in the sidebar; deduplicate by evidence-supported events, not media/citation count. After an original-file restriction is known, further RAG queries skip original-file requests. Refine recall with precise organization names, action phrases, candidate-title leads, and explicit false-positive exclusions. Detect shadowing legacy disk skills and safely sync exact known package versions, including Windows CRLF-only variants, with raw local backup; do not override custom skills.
 
 - Fix narrow sidebar overflow: constrain every knowledge-list flex container to the available width; keep selection checkboxes visible and ellipsize long titles instead of expanding the panel.
 

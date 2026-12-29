@@ -31,7 +31,7 @@ DeepSeek Harness 插件：配置 IMA MCP 连接，在侧栏浏览自建、共享
 node scripts/install-skill.mjs
 ```
 
-默认遇到已有技能会跳过。同名运行时技能与已落盘技能并存时，项目/用户目录中的技能优先于运行时注册。面板检测到已知旧版时可点「同步内置技能」，或执行 `node scripts/install-skill.mjs --update-managed`；仅更新指纹与旧版发行内容完全相符的文件，并将原件备份到当前 DSH home。自定义、未知内容或符号链接保持不变。使用 `--force` 会覆盖同名技能，请先确认需要覆盖。
+默认遇到已有技能会跳过。同名运行时技能与已落盘技能并存时，项目/用户目录中的技能优先于运行时注册。面板检测到已知旧版时可点「同步内置技能」，或执行 `node scripts/install-skill.mjs --update-managed`；仅更新与旧版发行内容完全相符的文件（兼容 Windows CRLF 换行差异），并将原件备份到当前 DSH home。自定义、未知内容或符号链接保持不变。使用 `--force` 会覆盖同名技能，请先确认需要覆盖。
 
 ## 配置与使用
 
